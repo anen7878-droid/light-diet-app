@@ -7,6 +7,7 @@ import { ModalSheet } from './components/layout/ModalSheet';
 import { Toast } from './components/layout/Toast';
 import { MeTab } from './components/me/MeTab';
 import { CameraAnalyzeModal } from './components/modals/CameraAnalyzeModal';
+import { FoodEditModal } from './components/modals/FoodEditModal';
 import { FoodModal } from './components/modals/FoodModal';
 import { ProfileModal } from './components/modals/ProfileModal';
 import { WaterModal } from './components/modals/WaterModal';
@@ -14,7 +15,7 @@ import { WeightModal } from './components/modals/WeightModal';
 import { WorkoutModal } from './components/modals/WorkoutModal';
 import { RecipesTab } from './components/recipes/RecipesTab';
 import { computeDayTotalsFromLog, useAppStore } from './store/useAppStore';
-import type { MealKey } from './types/diet';
+import type { FoodItem, MealKey } from './types/diet';
 
 export default function App() {
   const activeTab = useAppStore((s) => s.activeTab);
@@ -25,6 +26,11 @@ export default function App() {
   const tickFasting = useAppStore((s) => s.tickFasting);
 
   const [foodModalMeal, setFoodModalMeal] = useState<MealKey | null>(null);
+  const [editingFood, setEditingFood] = useState<{
+    mealKey: MealKey;
+    index: number;
+    food: FoodItem;
+  } | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [workoutOpen, setWorkoutOpen] = useState(false);
   const [waterOpen, setWaterOpen] = useState(false);
@@ -52,6 +58,7 @@ export default function App() {
             onOpenCalorieInfo={() => setInfoModal('calorie')}
             onOpenWaterModal={() => setWaterOpen(true)}
             onOpenFoodModal={(meal) => setFoodModalMeal(meal)}
+            onEditFood={(mealKey, index, food) => setEditingFood({ mealKey, index, food })}
             onOpenWorkoutModal={() => setWorkoutOpen(true)}
           />
         )}
@@ -88,6 +95,13 @@ export default function App() {
         open={Boolean(foodModalMeal)}
         mealKey={foodModalMeal || 'breakfast'}
         onClose={() => setFoodModalMeal(null)}
+      />
+      <FoodEditModal
+        open={Boolean(editingFood)}
+        mealKey={editingFood?.mealKey || 'breakfast'}
+        index={editingFood?.index ?? 0}
+        food={editingFood?.food || null}
+        onClose={() => setEditingFood(null)}
       />
       <CameraAnalyzeModal open={cameraOpen} onClose={() => setCameraOpen(false)} />
       <WorkoutModal open={workoutOpen} onClose={() => setWorkoutOpen(false)} />

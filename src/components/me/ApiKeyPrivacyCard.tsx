@@ -1,6 +1,14 @@
 import { Eye, EyeOff, KeyRound, ShieldCheck, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { getSavedApiKey, maskApiKey, saveApiKey } from '../../services/foodVisionApi';
+import {
+  GEMINI_IMAGE_MODELS,
+  GEMINI_TEXT_MODELS,
+  getAiModelConfig,
+  getSavedApiKey,
+  maskApiKey,
+  saveAiModelConfig,
+  saveApiKey,
+} from '../../services/foodVisionApi';
 import { useAppStore } from '../../store/useAppStore';
 
 export function ApiKeyPrivacyCard() {
@@ -9,19 +17,20 @@ export function ApiKeyPrivacyCard() {
   const [savedKey, setSavedKey] = useState<string>(() => getSavedApiKey());
   const [draftKey, setDraftKey] = useState('');
   const [reveal, setReveal] = useState(false);
+  const [model, setModel] = useState(() => getAiModelConfig().model);
+  const [imageModel, setImageModel] = useState(() => getAiModelConfig().imageModel);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = draftKey.trim();
-    if (!trimmed) {
-      showToast('請先輸入有效的 Gemini API 金鑰');
-      return;
+    if (trimmed) {
+      saveApiKey(trimmed);
+      setSavedKey(trimmed);
+      setDraftKey('');
+      setReveal(false);
     }
-    saveApiKey(trimmed);
-    setSavedKey(trimmed);
-    setDraftKey('');
-    setReveal(false);
-    showToast('🔒 已安全儲存您的專屬 AI 金鑰');
+    saveAiModelConfig({ model, imageModel });
+    showToast(trimmed ? '🔒 已安全儲存您的專屬 AI 金鑰與模型' : '已更新 AI 模型偏好設定');
   };
 
   const handleClear = () => {
@@ -39,9 +48,9 @@ export function ApiKeyPrivacyCard() {
             <KeyRound className="w-4 h-4" />
           </span>
           <div>
-            <h3 className="text-sm font-bold text-gray-800">AI 拍照辨識金鑰（隱私模式）</h3>
+            <h3 className="text-sm font-bold text-gray-800">AI 拍照辨識與生圖設定（隱私模式）</h3>
             <p className="text-[11px] text-gray-400">
-              僅存於您手機本機，絕不寫入程式碼或備份檔
+              金鑰僅存於手機本機，絕不寫入程式碼或備份檔
             </p>
           </div>
         </div>
@@ -71,7 +80,7 @@ export function ApiKeyPrivacyCard() {
         </div>
       )}
 
-      <form onSubmit={handleSave} className="space-y-2">
+      <form onSubmit={handleSave} className="space-y-2.5">
         <div className="relative">
           <input
             type={reveal ? 'text' : 'password'}
@@ -79,7 +88,7 @@ export function ApiKeyPrivacyCard() {
             spellCheck={false}
             value={draftKey}
             onChange={(e) => setDraftKey(e.target.value)}
-            placeholder={savedKey ? '輸入新金鑰以覆蓋原設定...' : '貼上您的 Gemini API 金鑰...'}
+            placeholder={savedKey ? '輸入新金鑰以覆蓋原設定...' : '貼上您的 Gemini API 金鑰 (AIzaSy...)...'}
             className="w-full pl-3.5 pr-11 py-2.5 rounded-xl bg-gray-50 border border-gray-200 focus:outline-none focus:border-cyan-400"
           />
           <button
@@ -91,11 +100,42 @@ export function ApiKeyPrivacyCard() {
             {reveal ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           </button>
         </div>
+
+        <div>
+          <label className="text-[11px] font-semibold text-gray-500">辨識與食譜模型</label>
+          <select
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            className="mt-1 w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-700"
+          >
+            {GEMINI_TEXT_MODELS.map((m) => (
+              <option key={m.value} value={m.value}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="text-[11px] font-semibold text-gray-500">菜色按需生圖模型</label>
+          <select
+            value={imageModel}
+            onChange={(e) => setImageModel(e.target.value)}
+            className="mt-1 w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-700"
+          >
+            {GEMINI_IMAGE_MODELS.map((m) => (
+              <option key={m.value} value={m.value}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
         <button
           type="submit"
           className="btn-cyan w-full py-2.5 rounded-full text-xs font-bold shadow-sm"
         >
-          {savedKey ? '更新隱藏金鑰' : '安全儲存金鑰'}
+          {savedKey ? '儲存金鑰與模型設定' : '安全儲存設定'}
         </button>
       </form>
     </section>

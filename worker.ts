@@ -3,32 +3,38 @@ interface Env {
   GEMINI_API_KEY?: string;
 }
 
-async function handleAnalyzeFood(request: Request, env: Env): Promise<Response> {
-  const userApiKey = request.headers.get('X-Gemini-Api-Key')?.trim();
-  const apiKey = userApiKey || env.GEMINI_API_KEY?.trim();
+function getApiKey(request: Request, env: Env): string {
+  return request.headers.get('X-Gemini-Api-Key')?.trim() || env.GEMINI_API_KEY?.trim() || '';
+}
 
+async function handleAnalyzeFood(request: Request, env: Env): Promise<Response> {
+  const apiKey = getApiKey(request, env);
   if (!apiKey) {
     return Response.json(
-      { error: '尚未設定 AI 辨識金鑰', fallback: true },
-      { status: 503 }
+      { error: '尚未提供 Gemini API Key', fallback: true },
+      { status: 401 }
     );
   }
 
   try {
-    const body = (await request.json()) as { imageBase64?: string; mimeType?: string };
+    const body = (await request.json()) as {
+      imageBase64?: string;
+      mimeType?: string;
+      model?: string;
+    };
     if (!body.imageBase64) {
       return Response.json({ error: '缺少圖片資料' }, { status: 400 });
     }
 
     const mimeType = body.mimeType || 'image/jpeg';
+    const model = body.model || 'gemini-2.5-flash';
     const prompt = [
       '請辨識這張照片中的食物，以繁體中文回覆估算的單份營養成分。',
       '請只回傳純 JSON，不要加任何 markdown 標記，格式如下：',
       '{"name":"食物名稱","kcal":數字,"carbs":數字,"protein":數字,"fat":數字,"fiber":數字,"confidence":0到1小數,"notes":"簡短份量說明"}',
     ].join('\n');
 
-    const apiUrl =
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     const geminiRes = await fetch(apiUrl, {
       method: 'POST',
       headers: {
@@ -76,11 +82,163 @@ async function handleAnalyzeFood(request: Request, env: Env): Promise<Response> 
   }
 }
 
+async function handleGenerateRecipes(request: Request, env: Env): Promise<Response> {
+  const apiKey = getApiKey(request, env);
+  if (!apiKey) {
+    return Response.json({ error: '尚未提供 Gemini API Key' }, { status: 401 });
+  }
+
+  try {
+    const body = (await request.json()) as {
+      meal?: string;
+      style?: string;
+      maxKcal?: number;
+      ingredients?: string;
+      excludeTitles?: string[];
+      count?: number;
+      model?: string;
+    };
+
+    const count = Math.min(4, Math.max(1, Number(body.count) || 3));
+    const mealText =
+      body.meal === 'breakfast'
+        ? '早餐'
+        : body.meal === 'lunch'
+        ? '午餐'
+        : body.meal === 'dinner'
+        ? '晚餐'
+        : '早午晚餐皆可';
+    const excludeList = (body.excludeTitles || []).slice(0, 40).join('、');
+    const model = body.model || 'gemini-2.5-flash';
+
+    const prompt = [
+      `請以台灣日常與外食友善的角度，設計 ${count} 道健康輕食食譜（繁體中文）。`,
+      `條件：餐別「${mealText}」、風格「${body.style || '高蛋白減脂'}」、單份熱量 ${body.maxKcal || 480} kcal 以下。`,
+      body.ingredients ? `特別需求或手邊食材：${body.ingredients}。` : '',
+      excludeList ? `絕對不可與以下既有菜名重複或過度雷同：${excludeList}。` : '',
+      '每道菜名必須精簡有質感、控制在 5～8 個中文字（例如：鹽麴鮭魚五穀碗、青檸蒸魚花椰米）。',
+      '請只回傳純 JSON 物件，不要加 markdown 標記，格式如下：',
+      '{"recipes":[{"meal":"breakfast|lunch|dinner","title":"5到8字菜名","kcal":數字,"carbs":數字,"protein":數字,"fat":數字,"fiber":數字,"time":"15 分鐘","tags":["標籤1","標籤2"],"steps":["步驟1","步驟2","步驟3"]}]}',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const geminiRes = await fetch(apiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: 'application/json' },
+      }),
+    });
+
+    if (!geminiRes.ok) {
+      return Response.json({ error: 'AI 食譜生成服務異常' }, { status: 502 });
+    }
+
+    const data = (await geminiRes.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+    const parsed = JSON.parse(rawText) as { recipes?: Array<Record<string, unknown>> };
+    const recipes = (parsed.recipes || []).map((r) => {
+      const m = String(r.meal || 'lunch');
+      const validMeal = m === 'breakfast' || m === 'lunch' || m === 'dinner' ? m : 'lunch';
+      return {
+        meal: validMeal,
+        title: String(r.title || '輕食風味餐碗').slice(0, 12),
+        kcal: Math.round(Number(r.kcal) || 380),
+        carbs: Number(r.carbs) || 30,
+        protein: Number(r.protein) || 28,
+        fat: Number(r.fat) || 12,
+        fiber: Number(r.fiber) || 6,
+        time: String(r.time || '15 分鐘'),
+        tags: Array.isArray(r.tags) ? r.tags.slice(0, 3).map(String) : ['AI 推薦'],
+        steps: Array.isArray(r.steps) ? r.steps.map(String) : ['將食材簡單烹調並擺盤享用。'],
+      };
+    });
+
+    return Response.json({ recipes });
+  } catch {
+    return Response.json({ error: '解析 AI 食譜結果失敗' }, { status: 500 });
+  }
+}
+
+async function handleGenerateDishImage(request: Request, env: Env): Promise<Response> {
+  const apiKey = getApiKey(request, env);
+  if (!apiKey) {
+    return Response.json({ error: '尚未提供 Gemini API Key' }, { status: 401 });
+  }
+
+  try {
+    const body = (await request.json()) as { dishTitle?: string; imageModel?: string };
+    if (!body.dishTitle) {
+      return Response.json({ error: '缺少菜色名稱' }, { status: 400 });
+    }
+    const model = body.imageModel || 'gemini-3.1-flash-lite-image';
+    const prompt = `Overhead appetizing clean food photography of "${body.dishTitle}", Taiwanese healthy light diet dish on a minimalist white ceramic plate, bright soft natural daylight, clean composition, no text, no watermark.`;
+
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const res = await fetch(apiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { responseModalities: ['IMAGE'] },
+      }),
+    });
+
+    if (!res.ok) {
+      return Response.json({ error: '生圖服務失敗', status: res.status }, { status: 502 });
+    }
+
+    const data = (await res.json()) as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{
+            inlineData?: { mimeType?: string; data?: string };
+            inline_data?: { mime_type?: string; data?: string };
+          }>;
+        };
+      }>;
+    };
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    for (const p of parts) {
+      const inline = p.inlineData || p.inline_data;
+      if (inline?.data) {
+        return Response.json({
+          mimeType:
+            (p.inlineData?.mimeType || p.inline_data?.mime_type || 'image/png'),
+          imageBase64: inline.data,
+        });
+      }
+    }
+    return Response.json({ error: '未回傳圖片資料' }, { status: 502 });
+  } catch {
+    return Response.json({ error: '生圖發生錯誤' }, { status: 500 });
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === '/api/analyze-food' && request.method === 'POST') {
-      return handleAnalyzeFood(request, env);
+    if (request.method === 'POST') {
+      if (url.pathname === '/api/analyze-food') {
+        return handleAnalyzeFood(request, env);
+      }
+      if (url.pathname === '/api/generate-recipes') {
+        return handleGenerateRecipes(request, env);
+      }
+      if (url.pathname === '/api/generate-dish-image') {
+        return handleGenerateDishImage(request, env);
+      }
     }
     return env.ASSETS.fetch(request);
   },

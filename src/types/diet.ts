@@ -11,6 +11,7 @@ export interface FoodItem {
   protein: number;
   fat: number;
   fiber: number;
+  photo?: string;
 }
 
 export interface PresetFood extends FoodItem {
@@ -72,8 +73,10 @@ export interface Recipe {
   fiber: number;
   time: string;
   tags: string[];
-  img: string;
+  img?: string;
   steps: string[];
+  isCustom?: boolean;
+  isAiGenerated?: boolean;
 }
 
 export interface WeekDayInfo {
@@ -97,6 +100,11 @@ export interface CameraAnalysisResult {
   isDemo?: boolean;
 }
 
+export interface AiModelConfig {
+  model: string;
+  imageModel: string;
+}
+
 export interface BackupPayload {
   version: number;
   exportedAt: string;
@@ -105,4 +113,6 @@ export interface BackupPayload {
   dailyLogs: Record<string, DayLog>;
   recipePlan: Record<PlanMealKey, string[]>;
   weightHistory: WeightEntry[];
+  customRecipes?: Recipe[];
+  generatedRecipePhotos?: Record<string, string>;
 }

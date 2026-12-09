@@ -1,7 +1,16 @@
-import { Camera, Upload } from 'lucide-react';
+import { Camera, KeyRound, Upload } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { SAMPLE_CAMERA_RESULTS } from '../../data/recipes';
-import { analyzeFoodPhoto, compressImageTo1024 } from '../../services/foodVisionApi';
+import {
+  analyzeFoodPhoto,
+  compressImageDual,
+  GEMINI_TEXT_MODELS,
+  getAiModelConfig,
+  getSavedApiKey,
+  maskApiKey,
+  saveAiModelConfig,
+  saveApiKey,
+} from '../../services/foodVisionApi';
 import { useAppStore } from '../../store/useAppStore';
 import type { CameraAnalysisResult, MealKey } from '../../types/diet';
 import { ModalSheet } from '../layout/ModalSheet';
@@ -19,17 +28,30 @@ export function CameraAnalyzeModal({ open, onClose }: CameraAnalyzeModalProps) {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [previewSrc, setPreviewSrc] = useState<string>('');
+  const [thumbSrc, setThumbSrc] = useState<string>('');
   const [scanning, setScanning] = useState(false);
   const [result, setResult] = useState<CameraAnalysisResult | null>(null);
+  const [editedName, setEditedName] = useState('');
   const [multiplier, setMultiplier] = useState<number>(1);
   const [mealKey, setMealKey] = useState<MealKey>('lunch');
 
+  // 快速設定金鑰區
+  const [showKeyPanel, setShowKeyPanel] = useState(false);
+  const [savedKey, setSavedKey] = useState(() => getSavedApiKey());
+  const [draftKey, setDraftKey] = useState('');
+  const [model, setModel] = useState(() => getAiModelConfig().model);
+
   const resetState = () => {
     setPreviewSrc('');
+    setThumbSrc('');
     setScanning(false);
     setResult(null);
+    setEditedName('');
     setMultiplier(1);
     setMealKey('lunch');
+    setShowKeyPanel(false);
+    setSavedKey(getSavedApiKey());
+    setModel(getAiModelConfig().model);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -43,10 +65,12 @@ export function CameraAnalyzeModal({ open, onClose }: CameraAnalyzeModalProps) {
     setScanning(true);
     setResult(null);
     try {
-      const { base64, mimeType, previewDataUrl } = await compressImageTo1024(file);
+      const { base64, mimeType, previewDataUrl, thumbDataUrl } = await compressImageDual(file);
       setPreviewSrc(previewDataUrl);
+      setThumbSrc(thumbDataUrl);
       const analyzed = await analyzeFoodPhoto(base64, mimeType);
       setResult(analyzed);
+      setEditedName(analyzed.name);
       setMealKey(analyzed.meal || 'lunch');
       setMultiplier(1);
     } catch {
@@ -59,32 +83,114 @@ export function CameraAnalyzeModal({ open, onClose }: CameraAnalyzeModalProps) {
   const handleSampleClick = (key: 'breakfast' | 'lunch' | 'dinner') => {
     const sample = SAMPLE_CAMERA_RESULTS[key];
     setPreviewSrc(sample.img);
+    setThumbSrc(sample.img);
     setResult(null);
     setScanning(true);
     setTimeout(() => {
       setScanning(false);
       setResult(sample);
+      setEditedName(sample.name);
       setMealKey(sample.meal || 'lunch');
       setMultiplier(1);
-    }, 650);
+    }, 550);
   };
 
   const handleConfirm = () => {
     if (!result) return;
+    const finalName = editedName.trim() || result.name;
     addFoodToMeal(mealKey, {
-      name: `${result.name}${multiplier !== 1 ? ` (${multiplier}份)` : ''}`,
+      name: `${finalName}${multiplier !== 1 ? ` (${multiplier}份)` : ''}`,
       kcal: Math.round(result.kcal * multiplier),
       carbs: +(result.carbs * multiplier).toFixed(1),
       protein: +(result.protein * multiplier).toFixed(1),
       fat: +(result.fat * multiplier).toFixed(1),
       fiber: +(result.fiber * multiplier).toFixed(1),
+      photo: thumbSrc || previewSrc || undefined,
     });
-    showToast('📷 已將識別餐點加入飲食紀錄');
+    showToast('📷 已將識別餐點與照片加入飲食紀錄');
     handleClose();
+  };
+
+  const handleQuickSaveKey = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (draftKey.trim()) {
+      saveApiKey(draftKey.trim());
+      setSavedKey(draftKey.trim());
+      setDraftKey('');
+    }
+    const prevCfg = getAiModelConfig();
+    saveAiModelConfig({ ...prevCfg, model });
+    setShowKeyPanel(false);
+    showToast('🔒 已更新 AI 金鑰與辨識模型設定');
   };
 
   return (
     <ModalSheet open={open} title="AI 拍照識別食物" onClose={handleClose}>
+      {/* 金鑰狀態列 */}
+      <div className="flex items-center justify-between bg-gray-50 rounded-2xl px-3.5 py-2 text-xs">
+        <div className="flex items-center gap-1.5 text-gray-600">
+          <KeyRound className="w-3.5 h-3.5 text-indigo-500" />
+          <span>{savedKey ? `已設定金鑰 (${maskApiKey(savedKey)})` : '未填金鑰（目前為示範模式）'}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowKeyPanel((v) => !v)}
+          className="text-cyan-600 font-semibold hover:underline"
+        >
+          {showKeyPanel ? '收合' : '設定金鑰'}
+        </button>
+      </div>
+
+      {showKeyPanel && (
+        <form onSubmit={handleQuickSaveKey} className="bg-indigo-50/60 border border-indigo-100 rounded-2xl p-3 space-y-2.5">
+          <div>
+            <label className="text-[11px] font-semibold text-gray-600">Gemini API Key（僅存於手機本機）</label>
+            <input
+              type="password"
+              autoComplete="off"
+              value={draftKey}
+              onChange={(e) => setDraftKey(e.target.value)}
+              placeholder={savedKey ? '留空表示保留原金鑰，或輸入新金鑰...' : '貼上您的 AIzaSy... 金鑰'}
+              className="mt-1 w-full px-3 py-2 rounded-xl bg-white border border-gray-200"
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-semibold text-gray-600">辨識模型</label>
+            <select
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              className="mt-1 w-full px-3 py-2 rounded-xl bg-white border border-gray-200"
+            >
+              {GEMINI_TEXT_MODELS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex gap-2">
+            {savedKey && (
+              <button
+                type="button"
+                onClick={() => {
+                  saveApiKey('');
+                  setSavedKey('');
+                  setDraftKey('');
+                  showToast('已清除本機金鑰');
+                }}
+                className="px-3 py-2 rounded-full bg-white text-rose-500 text-xs font-semibold border border-rose-100"
+              >
+                清除金鑰
+              </button>
+            )}
+            <button type="submit" className="flex-1 btn-cyan py-2 rounded-full text-xs font-bold">
+              儲存設定
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* 預覽區 */}
       <div className="relative rounded-2xl overflow-hidden bg-slate-100 h-52 flex items-center justify-center border border-dashed border-gray-300">
         {!previewSrc ? (
           <div className="text-center px-4">
@@ -166,15 +272,21 @@ export function CameraAnalyzeModal({ open, onClose }: CameraAnalyzeModalProps) {
       {result && !scanning && (
         <div className="space-y-3 bg-cyan-50/60 border border-cyan-100 rounded-2xl p-3.5">
           <div className="flex items-start justify-between gap-2">
-            <div>
+            <div className="flex-1 min-w-0">
               <span className="inline-block text-[10px] font-bold text-cyan-700 bg-cyan-100 px-2 py-0.5 rounded-full">
                 {result.isDemo ? '示範模式' : 'AI 辨識完成'} · 信心度{' '}
                 {Math.round(result.confidence * 100)}%
               </span>
-              <h4 className="text-base font-bold text-gray-900 mt-1">{result.name}</h4>
-              {result.notes && <p className="text-[11px] text-gray-500 mt-0.5">{result.notes}</p>}
+              <input
+                type="text"
+                value={editedName}
+                onChange={(e) => setEditedName(e.target.value)}
+                aria-label="餐點名稱"
+                className="mt-1.5 w-full px-2.5 py-1.5 rounded-xl bg-white border border-cyan-200 font-bold text-gray-900 focus:outline-none focus:border-cyan-400"
+              />
+              {result.notes && <p className="text-[11px] text-gray-500 mt-1">{result.notes}</p>}
             </div>
-            <div className="text-right shrink-0">
+            <div className="text-right shrink-0 pt-5">
               <span className="text-xl font-extrabold text-orange-500">
                 {Math.round(result.kcal * multiplier)}
               </span>

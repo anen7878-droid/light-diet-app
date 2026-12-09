@@ -1,13 +1,13 @@
-import { Plus, Trash2, Utensils } from 'lucide-react';
+import { Plus, Utensils } from 'lucide-react';
 import { MEAL_META } from '../../data/presetFoods';
 import type { DayTotals } from '../../store/useAppStore';
-import { useAppStore } from '../../store/useAppStore';
-import type { DayLog, MealKey } from '../../types/diet';
+import type { DayLog, FoodItem, MealKey } from '../../types/diet';
 
 interface MealsGridProps {
   log?: DayLog;
   totals: DayTotals;
   onAddMeal: (mealKey: MealKey) => void;
+  onEditFood: (mealKey: MealKey, index: number, food: FoodItem) => void;
 }
 
 const MACRO_TARGETS = [
@@ -17,10 +17,7 @@ const MACRO_TARGETS = [
   { key: 'fiber' as const, label: '膳食纖維', target: 25, dot: 'bg-teal-400', bar: 'bg-teal-400' },
 ];
 
-export function MealsGrid({ log, totals, onAddMeal }: MealsGridProps) {
-  const removeFoodFromMeal = useAppStore((s) => s.removeFoodFromMeal);
-  const showToast = useAppStore((s) => s.showToast);
-
+export function MealsGrid({ log, totals, onAddMeal, onEditFood }: MealsGridProps) {
   return (
     <section className="card-soft p-4 space-y-4">
       <div className="flex items-center justify-between">
@@ -28,7 +25,10 @@ export function MealsGrid({ log, totals, onAddMeal }: MealsGridProps) {
           <span className="w-7 h-7 rounded-xl bg-orange-50 text-orange-500 flex items-center justify-center">
             <Utensils className="w-4 h-4" />
           </span>
-          <h2 className="text-base font-bold text-gray-800">飲食紀錄</h2>
+          <div>
+            <h2 className="text-base font-bold text-gray-800">飲食紀錄</h2>
+            <p className="text-[10px] text-gray-400">點選餐點可編輯或檢視大圖</p>
+          </div>
         </div>
         <div className="text-right">
           <span className="text-xs text-gray-400">總計</span>
@@ -90,23 +90,25 @@ export function MealsGrid({ log, totals, onAddMeal }: MealsGridProps) {
                 {items.length === 0 ? (
                   <p className="text-[11px] text-orange-800/50 mt-2">尚未記錄餐點</p>
                 ) : (
-                  <ul className="mt-2 space-y-1">
+                  <ul className="mt-2 space-y-1.5">
                     {items.map((item, idx) => (
-                      <li
-                        key={`${item.name}-${idx}`}
-                        className="flex items-center justify-between gap-1 text-[11px] bg-white/75 rounded-lg px-2 py-1 text-gray-700"
-                      >
-                        <span className="truncate">{item.name}</span>
+                      <li key={`${item.name}-${idx}`}>
                         <button
                           type="button"
-                          onClick={() => {
-                            removeFoodFromMeal(m.key, idx);
-                            showToast(`已移除「${item.name}」`);
-                          }}
-                          aria-label={`刪除${item.name}`}
-                          className="text-gray-400 hover:text-rose-500 shrink-0 p-0.5"
+                          onClick={() => onEditFood(m.key, idx, item)}
+                          className="w-full flex items-center gap-1.5 text-left text-[11px] bg-white/85 hover:bg-white rounded-xl px-2 py-1.5 text-gray-700 shadow-sm/30 transition"
                         >
-                          <Trash2 className="w-3 h-3" />
+                          {item.photo && (
+                            <img
+                              src={item.photo}
+                              alt={item.name}
+                              className="w-6 h-6 rounded-md object-cover shrink-0 border border-orange-100"
+                            />
+                          )}
+                          <span className="truncate flex-1 font-medium">{item.name}</span>
+                          <span className="text-[10px] text-orange-500 font-bold shrink-0">
+                            {item.kcal}
+                          </span>
                         </button>
                       </li>
                     ))}

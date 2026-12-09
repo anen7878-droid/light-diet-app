@@ -8,6 +8,7 @@ import type {
   FoodItem,
   MealKey,
   PlanMealKey,
+  Recipe,
   TabKey,
   UserProfile,
   WeekDayInfo,
@@ -30,7 +31,7 @@ export function getTodayISO(): string {
 
 export function getCurrentWeekDays(anchorDateISO?: string): WeekDayInfo[] {
   const base = anchorDateISO ? new Date(`${anchorDateISO}T12:00:00`) : new Date();
-  const dayOfWeek = base.getDay(); // 0=Sun, 1=Mon...
+  const dayOfWeek = base.getDay();
   const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
   const monday = new Date(base);
   monday.setDate(base.getDate() + diffToMonday);
@@ -170,6 +171,8 @@ function createDefaultData() {
       lunch: [] as string[],
       dinner: [] as string[],
     },
+    customRecipes: [] as Recipe[],
+    generatedRecipePhotos: {} as Record<string, string>,
     weightHistory: [
       { date: '2026-11-25', kg: 62.0 },
       { date: '2026-12-01', kg: 61.4 },
@@ -186,6 +189,8 @@ interface AppStore {
   fasting: FastingState;
   dailyLogs: Record<string, DayLog>;
   recipePlan: Record<PlanMealKey, string[]>;
+  customRecipes: Recipe[];
+  generatedRecipePhotos: Record<string, string>;
   weightHistory: WeightEntry[];
   toastMessage: string | null;
 
@@ -204,6 +209,12 @@ interface AppStore {
 
   // Meals
   addFoodToMeal: (mealKey: MealKey, food: FoodItem) => void;
+  updateFoodInMeal: (
+    fromMealKey: MealKey,
+    index: number,
+    toMealKey: MealKey,
+    updated: FoodItem
+  ) => void;
   removeFoodFromMeal: (mealKey: MealKey, index: number) => void;
 
   // Workouts
@@ -212,6 +223,9 @@ interface AppStore {
 
   // Recipes
   toggleRecipeInPlan: (meal: PlanMealKey, recipeId: string) => boolean;
+  addCustomRecipes: (recipes: Recipe[]) => void;
+  removeCustomRecipe: (recipeId: string) => void;
+  setRecipePhoto: (recipeId: string, photoDataUrl: string) => void;
 
   // Profile & Weight
   updateProfile: (partial: Partial<UserProfile>) => void;
@@ -237,7 +251,7 @@ export const useAppStore = create<AppStore>()(
         set({ toastMessage: msg });
         toastTimer = setTimeout(() => {
           set({ toastMessage: null });
-        }, 2300);
+        }, 2400);
       },
 
       setActiveTab: (tab) => set({ activeTab: tab }),
@@ -321,6 +335,31 @@ export const useAppStore = create<AppStore>()(
           };
         }),
 
+      updateFoodInMeal: (fromMealKey, index, toMealKey, updated) =>
+        set((state) => {
+          const date = state.selectedDate;
+          const prev = state.dailyLogs[date];
+          if (!prev) return state;
+          const nextMeals = { ...prev.meals };
+          if (fromMealKey === toMealKey) {
+            nextMeals[fromMealKey] = prev.meals[fromMealKey].map((item, i) =>
+              i === index ? updated : item
+            );
+          } else {
+            nextMeals[fromMealKey] = prev.meals[fromMealKey].filter((_, i) => i !== index);
+            nextMeals[toMealKey] = [...prev.meals[toMealKey], updated];
+          }
+          return {
+            dailyLogs: {
+              ...state.dailyLogs,
+              [date]: {
+                ...prev,
+                meals: nextMeals,
+              },
+            },
+          };
+        }),
+
       removeFoodFromMeal: (mealKey, index) =>
         set((state) => {
           const date = state.selectedDate;
@@ -385,6 +424,29 @@ export const useAppStore = create<AppStore>()(
         return !exists;
       },
 
+      addCustomRecipes: (recipes) =>
+        set((state) => ({
+          customRecipes: [...recipes, ...state.customRecipes],
+        })),
+
+      removeCustomRecipe: (recipeId) =>
+        set((state) => ({
+          customRecipes: state.customRecipes.filter((r) => r.id !== recipeId),
+          recipePlan: {
+            breakfast: state.recipePlan.breakfast.filter((id) => id !== recipeId),
+            lunch: state.recipePlan.lunch.filter((id) => id !== recipeId),
+            dinner: state.recipePlan.dinner.filter((id) => id !== recipeId),
+          },
+        })),
+
+      setRecipePhoto: (recipeId, photoDataUrl) =>
+        set((state) => ({
+          generatedRecipePhotos: {
+            ...state.generatedRecipePhotos,
+            [recipeId]: photoDataUrl,
+          },
+        })),
+
       updateProfile: (partial) =>
         set((state) => ({
           profile: { ...state.profile, ...partial },
@@ -406,15 +468,16 @@ export const useAppStore = create<AppStore>()(
 
       exportBackup: () => {
         const s = get();
-        // 注意：絕不包含使用者的私密 AI 金鑰
         return {
-          version: 1,
+          version: 2,
           exportedAt: new Date().toISOString(),
           profile: s.profile,
           fasting: s.fasting,
           dailyLogs: s.dailyLogs,
           recipePlan: s.recipePlan,
           weightHistory: s.weightHistory,
+          customRecipes: s.customRecipes,
+          generatedRecipePhotos: s.generatedRecipePhotos,
         };
       },
 
@@ -425,7 +488,9 @@ export const useAppStore = create<AppStore>()(
         const defaults = createDefaultData();
         set({
           profile: { ...defaults.profile, ...payload.profile },
-          fasting: payload.fasting ? { ...defaults.fasting, ...payload.fasting, running: false } : defaults.fasting,
+          fasting: payload.fasting
+            ? { ...defaults.fasting, ...payload.fasting, running: false }
+            : defaults.fasting,
           dailyLogs: payload.dailyLogs || {},
           recipePlan: payload.recipePlan
             ? {
@@ -434,9 +499,15 @@ export const useAppStore = create<AppStore>()(
                 dinner: payload.recipePlan.dinner || [],
               }
             : defaults.recipePlan,
-          weightHistory: Array.isArray(payload.weightHistory) && payload.weightHistory.length > 0
-            ? payload.weightHistory
-            : defaults.weightHistory,
+          customRecipes: Array.isArray(payload.customRecipes) ? payload.customRecipes : [],
+          generatedRecipePhotos:
+            payload.generatedRecipePhotos && typeof payload.generatedRecipePhotos === 'object'
+              ? payload.generatedRecipePhotos
+              : {},
+          weightHistory:
+            Array.isArray(payload.weightHistory) && payload.weightHistory.length > 0
+              ? payload.weightHistory
+              : defaults.weightHistory,
         });
         return true;
       },
@@ -457,10 +528,26 @@ export const useAppStore = create<AppStore>()(
                   { name: '無糖豆漿 (300ml)', kcal: 105, carbs: 4.5, protein: 10.5, fat: 4.8, fiber: 1.5 },
                 ],
                 lunch: [
-                  { name: '嫩烤雞胸藜麥花椰菜餐碗', kcal: 460, carbs: 44, protein: 38, fat: 12, fiber: 9 },
+                  {
+                    name: '舒肥雞胸藜麥碗',
+                    kcal: 460,
+                    carbs: 44,
+                    protein: 38,
+                    fat: 12,
+                    fiber: 9,
+                    photo: '/images/recipe_lunch.jpg',
+                  },
                 ],
                 dinner: [
-                  { name: '檸檬蒜香煎鮮蝦佐嫩烤蘆筍', kcal: 310, carbs: 14, protein: 32, fat: 13, fiber: 5 },
+                  {
+                    name: '檸檬蒜香鮮蝦蘆筍',
+                    kcal: 310,
+                    carbs: 14,
+                    protein: 32,
+                    fat: 13,
+                    fiber: 5,
+                    photo: '/images/recipe_dinner.jpg',
+                  },
                 ],
                 snack: [
                   { name: '蘋果 (1顆中型)', kcal: 95, carbs: 25, protein: 0.5, fat: 0.3, fiber: 4.4 },
@@ -472,14 +559,30 @@ export const useAppStore = create<AppStore>()(
               waterMl: 2000,
               meals: {
                 breakfast: [
-                  { name: '酪梨水波蛋全麥吐司佐藍莓', kcal: 360, carbs: 34, protein: 14, fat: 18, fiber: 8 },
+                  {
+                    name: '酪梨水波蛋吐司',
+                    kcal: 360,
+                    carbs: 34,
+                    protein: 14,
+                    fat: 18,
+                    fiber: 8,
+                    photo: '/images/recipe_breakfast.jpg',
+                  },
                 ],
                 lunch: [
                   { name: '舒肥雞胸肉 (100g)', kcal: 145, carbs: 1, protein: 28, fat: 3, fiber: 0 },
                   { name: '烤地瓜 (150g)', kcal: 185, carbs: 42, protein: 2.5, fat: 0.4, fiber: 4.5 },
                 ],
                 dinner: [
-                  { name: '香煎鮭魚排佐烤小馬鈴薯沙拉', kcal: 495, carbs: 32, protein: 31, fat: 26, fiber: 6 },
+                  {
+                    name: '迷迭香炙燒鮭魚',
+                    kcal: 495,
+                    carbs: 32,
+                    protein: 31,
+                    fat: 26,
+                    fiber: 6,
+                    photo: '/images/hero_salmon.jpg',
+                  },
                 ],
                 snack: [],
               },
@@ -489,10 +592,26 @@ export const useAppStore = create<AppStore>()(
               waterMl: 1000,
               meals: {
                 breakfast: [
-                  { name: '酪梨水波蛋全麥吐司佐藍莓', kcal: 360, carbs: 34, protein: 14, fat: 18, fiber: 8 },
+                  {
+                    name: '酪梨水波蛋吐司',
+                    kcal: 360,
+                    carbs: 34,
+                    protein: 14,
+                    fat: 18,
+                    fiber: 8,
+                    photo: '/images/recipe_breakfast.jpg',
+                  },
                 ],
                 lunch: [
-                  { name: '嫩烤雞胸藜麥花椰菜餐碗', kcal: 460, carbs: 44, protein: 38, fat: 12, fiber: 9 },
+                  {
+                    name: '舒肥雞胸藜麥碗',
+                    kcal: 460,
+                    carbs: 44,
+                    protein: 38,
+                    fat: 12,
+                    fiber: 9,
+                    photo: '/images/recipe_lunch.jpg',
+                  },
                 ],
                 dinner: [],
                 snack: [
@@ -522,6 +641,8 @@ export const useAppStore = create<AppStore>()(
         fasting: state.fasting,
         dailyLogs: state.dailyLogs,
         recipePlan: state.recipePlan,
+        customRecipes: state.customRecipes,
+        generatedRecipePhotos: state.generatedRecipePhotos,
         weightHistory: state.weightHistory,
       }),
     }

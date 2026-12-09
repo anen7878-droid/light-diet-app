@@ -1,6 +1,6 @@
 import { List } from 'lucide-react';
 import { computeDayTotalsFromLog, getCurrentWeekDays, useAppStore } from '../../store/useAppStore';
-import type { MealKey } from '../../types/diet';
+import type { FoodItem, MealKey } from '../../types/diet';
 import { CalorieCard } from './CalorieCard';
 import { FastingCard } from './FastingCard';
 import { MealsGrid } from './MealsGrid';
@@ -13,6 +13,7 @@ interface HomeTabProps {
   onOpenCalorieInfo: () => void;
   onOpenWaterModal: () => void;
   onOpenFoodModal: (mealKey: MealKey) => void;
+  onEditFood: (mealKey: MealKey, index: number, food: FoodItem) => void;
   onOpenWorkoutModal: () => void;
 }
 
@@ -21,6 +22,7 @@ export function HomeTab({
   onOpenCalorieInfo,
   onOpenWaterModal,
   onOpenFoodModal,
+  onEditFood,
   onOpenWorkoutModal,
 }: HomeTabProps) {
   const selectedDate = useAppStore((s) => s.selectedDate);
@@ -66,7 +68,7 @@ export function HomeTab({
         />
       </section>
 
-      <MealsGrid log={log} totals={totals} onAddMeal={onOpenFoodModal} />
+      <MealsGrid log={log} totals={totals} onAddMeal={onOpenFoodModal} onEditFood={onEditFood} />
 
       <WorkoutCard
         workouts={log?.workouts || []}
