@@ -1,5 +1,10 @@
+interface WorkersAiBinding {
+  run(model: string, inputs: Record<string, unknown>): Promise<unknown>;
+}
+
 interface Env {
   ASSETS: Fetcher;
+  AI?: WorkersAiBinding;
   GEMINI_API_KEY?: string;
 }
 
@@ -168,21 +173,71 @@ async function handleGenerateRecipes(request: Request, env: Env): Promise<Respon
   }
 }
 
-async function handleGenerateDishImage(request: Request, env: Env): Promise<Response> {
-  const apiKey = getApiKey(request, env);
-  if (!apiKey) {
-    return Response.json({ error: '尚未提供 Gemini API Key' }, { status: 401 });
+async function translateDishToEnglishPrompt(dishTitle: string, ai: WorkersAiBinding): Promise<string> {
+  const fallback = `Overhead appetizing clean food photography of "${dishTitle}", Taiwanese healthy light diet dish plated neatly on a minimalist white ceramic plate, bright soft natural daylight, fresh ingredients, shallow depth of field, no text, no watermark`;
+  try {
+    const res = (await ai.run('@cf/meta/llama-3.1-8b-instruct-fast', {
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You translate Taiwanese healthy light-diet dish names into a concise English food photography prompt (under 30 words). Describe the main ingredients and clean minimalist plating on a white ceramic plate in soft daylight. Output ONLY the English prompt, no quotes or explanations.',
+        },
+        {
+          role: 'user',
+          content: `Dish name: ${dishTitle}`,
+        },
+      ],
+      max_tokens: 70,
+    })) as { response?: string };
+    const text = typeof res?.response === 'string' ? res.response.trim() : '';
+    if (text.length >= 10) {
+      return `Overhead appetizing food photography of ${text}, minimalist white ceramic plate, bright soft natural daylight, editorial culinary photo, no text, no watermark`;
+    }
+  } catch {
+    // 翻譯失敗時直接使用預設英文攝影提示詞
   }
+  return fallback;
+}
 
+async function handleGenerateDishImage(request: Request, env: Env): Promise<Response> {
   try {
     const body = (await request.json()) as { dishTitle?: string; imageModel?: string };
     if (!body.dishTitle) {
       return Response.json({ error: '缺少菜色名稱' }, { status: 400 });
     }
-    const model = body.imageModel || 'gemini-3.1-flash-lite-image';
+
+    const imageModel = body.imageModel || 'cloudflare-flux';
+
+    // 預設使用 Cloudflare Workers AI 免費內建模型（免 API 金鑰）
+    if (imageModel === 'cloudflare-flux' || imageModel === 'free-pollinations') {
+      if (!env.AI) {
+        return Response.json({ error: '尚未啟用 Cloudflare 內建 AI 綁定' }, { status: 500 });
+      }
+      const prompt = await translateDishToEnglishPrompt(body.dishTitle, env.AI);
+      const aiRes = (await env.AI.run('@cf/black-forest-labs/flux-1-schnell', {
+        prompt,
+        steps: 4,
+      })) as { image?: string };
+
+      if (!aiRes?.image) {
+        return Response.json({ error: 'Cloudflare AI 未回傳圖片資料' }, { status: 502 });
+      }
+      return Response.json({
+        mimeType: 'image/jpeg',
+        imageBase64: aiRes.image,
+      });
+    }
+
+    // 備選：使用使用者自帶的 Gemini 付費生圖模型
+    const apiKey = getApiKey(request, env);
+    if (!apiKey) {
+      return Response.json({ error: '尚未提供 Gemini API Key' }, { status: 401 });
+    }
+
     const prompt = `Overhead appetizing clean food photography of "${body.dishTitle}", Taiwanese healthy light diet dish on a minimalist white ceramic plate, bright soft natural daylight, clean composition, no text, no watermark.`;
 
-    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(imageModel)}:generateContent`;
     const res = await fetch(apiUrl, {
       method: 'POST',
       headers: {
@@ -214,15 +269,17 @@ async function handleGenerateDishImage(request: Request, env: Env): Promise<Resp
       const inline = p.inlineData || p.inline_data;
       if (inline?.data) {
         return Response.json({
-          mimeType:
-            (p.inlineData?.mimeType || p.inline_data?.mime_type || 'image/png'),
+          mimeType: p.inlineData?.mimeType || p.inline_data?.mime_type || 'image/png',
           imageBase64: inline.data,
         });
       }
     }
     return Response.json({ error: '未回傳圖片資料' }, { status: 502 });
-  } catch {
-    return Response.json({ error: '生圖發生錯誤' }, { status: 500 });
+  } catch (err) {
+    return Response.json(
+      { error: '生圖發生錯誤', detail: err instanceof Error ? err.message : '' },
+      { status: 500 }
+    );
   }
 }
 

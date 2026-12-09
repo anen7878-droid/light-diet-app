@@ -11,7 +11,7 @@ export const GEMINI_TEXT_MODELS = [
 ];
 
 export const GEMINI_IMAGE_MODELS = [
-  { value: 'free-pollinations', label: '免費 AI 生圖（免綁定付費即可用）' },
+  { value: 'cloudflare-flux', label: 'Cloudflare 免費內建 AI（免金鑰，推薦）' },
   { value: 'gemini-3.1-flash-lite-image', label: 'gemini-3.1-flash-lite-image（需 Gemini 付費層級）' },
   { value: 'gemini-3.1-flash-image', label: 'gemini-3.1-flash-image（需 Gemini 付費層級）' },
   { value: 'gemini-nano-banana-3', label: 'gemini-nano-banana-3（需 Gemini 付費層級）' },
@@ -42,15 +42,19 @@ export function getAiModelConfig(): AiModelConfig {
   try {
     const raw = localStorage.getItem(AI_CONFIG_STORAGE);
     if (!raw) {
-      return { model: 'gemini-2.5-flash', imageModel: 'free-pollinations' };
+      return { model: 'gemini-2.5-flash', imageModel: 'cloudflare-flux' };
     }
     const parsed = JSON.parse(raw) as Partial<AiModelConfig>;
+    const savedImgModel =
+      !parsed.imageModel || parsed.imageModel === 'free-pollinations'
+        ? 'cloudflare-flux'
+        : parsed.imageModel;
     return {
       model: parsed.model || 'gemini-2.5-flash',
-      imageModel: parsed.imageModel || 'free-pollinations',
+      imageModel: savedImgModel,
     };
   } catch {
-    return { model: 'gemini-2.5-flash', imageModel: 'free-pollinations' };
+    return { model: 'gemini-2.5-flash', imageModel: 'cloudflare-flux' };
   }
 }
 
@@ -250,44 +254,43 @@ export async function generateAiRecipes(params: GenerateRecipesParams): Promise<
 }
 
 /**
- * 選中菜色後按需生成餐點照片（支援免費 AI 生圖與 Gemini Image API）
+ * 選中菜色後按需生成餐點照片（預設使用 Cloudflare 免費內建 AI，亦支援 Gemini Image API）
  */
 export async function generateDishPhoto(dishTitle: string): Promise<string> {
   const { imageModel } = getAiModelConfig();
+  const isCloudflareFree = imageModel === 'cloudflare-flux' || imageModel === 'free-pollinations';
 
-  if (imageModel === 'free-pollinations') {
-    const prompt = encodeURIComponent(
-      `Overhead appetizing clean Taiwanese healthy light diet dish ${dishTitle}, minimalist white ceramic plate, bright soft natural daylight, food photography, no text, no watermark`
-    );
-    const seed = Math.floor(Math.random() * 100000);
-    const url = `https://image.pollinations.ai/prompt/${prompt}?width=512&height=512&nologo=true&seed=${seed}`;
-    // 嘗試透過 canvas 壓縮成 dataUrl 以便離線顯示；若跨域限制則直接回傳圖片網址
-    const compressed = await compressDataUrl(url, 480, 0.78);
-    return compressed;
-  }
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
 
-  const userKey = getSavedApiKey();
-  if (!userKey) {
-    throw new Error('使用 Gemini 生圖模型需先填入 API 金鑰，或切回「免費 AI 生圖」');
+  if (!isCloudflareFree) {
+    const userKey = getSavedApiKey();
+    if (!userKey) {
+      throw new Error('使用 Gemini 生圖模型需先填入 API 金鑰，或切回「Cloudflare 免費內建 AI」');
+    }
+    headers['X-Gemini-Api-Key'] = userKey;
   }
 
   const res = await fetch('/api/generate-dish-image', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Gemini-Api-Key': userKey,
-    },
-    body: JSON.stringify({ dishTitle, imageModel }),
+    headers,
+    body: JSON.stringify({ dishTitle, imageModel: isCloudflareFree ? 'cloudflare-flux' : imageModel }),
   });
 
   if (!res.ok) {
-    throw new Error('Gemini 生圖失敗（免費方案額度可能為 0），建議至「我的」切回「免費 AI 生圖」');
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(
+      isCloudflareFree
+        ? err.error || 'Cloudflare 免費生圖暫時無法回應，請稍後再試'
+        : 'Gemini 生圖失敗（免費方案額度可能為 0），建議至「我的」切回「Cloudflare 免費內建 AI」'
+    );
   }
 
   const data = (await res.json()) as { mimeType?: string; imageBase64?: string };
   if (!data.imageBase64) {
     throw new Error('生圖服務未回傳圖片資料');
   }
-  const rawDataUrl = `data:${data.mimeType || 'image/png'};base64,${data.imageBase64}`;
+  const rawDataUrl = `data:${data.mimeType || 'image/jpeg'};base64,${data.imageBase64}`;
   return compressDataUrl(rawDataUrl, 480, 0.78);
 }
