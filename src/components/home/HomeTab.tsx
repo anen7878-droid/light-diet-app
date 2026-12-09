@@ -1,4 +1,5 @@
-import { List } from 'lucide-react';
+import { ChevronDown, List } from 'lucide-react';
+import { useState } from 'react';
 import { computeDayTotalsFromLog, getCurrentWeekDays, useAppStore } from '../../store/useAppStore';
 import type { FoodItem, MealKey } from '../../types/diet';
 import { CalorieCard } from './CalorieCard';
@@ -28,6 +29,7 @@ export function HomeTab({
   const selectedDate = useAppStore((s) => s.selectedDate);
   const dailyLogs = useAppStore((s) => s.dailyLogs);
   const profile = useAppStore((s) => s.profile);
+  const [calendarExpanded, setCalendarExpanded] = useState(false);
 
   const weekDays = getCurrentWeekDays(selectedDate);
   const currentDay = weekDays.find((d) => d.date === selectedDate) || weekDays[0];
@@ -37,10 +39,22 @@ export function HomeTab({
   return (
     <main className="px-4 pt-5 space-y-4">
       <header className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-gray-900">{currentDay.label}</h1>
+        <button
+          type="button"
+          onClick={() => setCalendarExpanded((v) => !v)}
+          aria-expanded={calendarExpanded}
+          className="text-left group focus:outline-none"
+        >
+          <div className="flex items-center gap-1.5">
+            <h1 className="text-2xl font-bold tracking-tight text-gray-900">{currentDay.label}</h1>
+            <ChevronDown
+              className={`w-4 h-4 text-gray-400 group-hover:text-gray-600 transition-transform duration-300 ${
+                calendarExpanded ? 'rotate-180' : ''
+              }`}
+            />
+          </div>
           <p className="text-xs text-gray-400 mt-0.5">{currentDay.fullSub}</p>
-        </div>
+        </button>
         <button
           type="button"
           onClick={onOpenDailySummary}
@@ -51,7 +65,11 @@ export function HomeTab({
         </button>
       </header>
 
-      <WeekStrip days={weekDays} />
+      <WeekStrip
+        days={weekDays}
+        expanded={calendarExpanded}
+        onToggleExpand={() => setCalendarExpanded((v) => !v)}
+      />
 
       <CalorieCard
         totals={totals}
