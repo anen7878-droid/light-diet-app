@@ -102,7 +102,6 @@ export interface CameraAnalysisResult {
 
 export interface AiModelConfig {
   model: string;
-  imageModel: string;
 }
 
 export interface BackupPayload {

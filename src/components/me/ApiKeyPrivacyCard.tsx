@@ -1,7 +1,8 @@
 import { Eye, EyeOff, KeyRound, ShieldCheck, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
-  GEMINI_IMAGE_MODELS,
+  DEFAULT_TEXT_MODEL,
+  fetchAvailableGeminiModels,
   GEMINI_TEXT_MODELS,
   getAiModelConfig,
   getSavedApiKey,
@@ -9,6 +10,7 @@ import {
   saveAiModelConfig,
   saveApiKey,
   testGeminiConnection,
+  type TextModelOption,
 } from '../../services/foodVisionApi';
 import { useAppStore } from '../../store/useAppStore';
 
@@ -19,14 +21,45 @@ export function ApiKeyPrivacyCard() {
   const [draftKey, setDraftKey] = useState('');
   const [reveal, setReveal] = useState(false);
   const [model, setModel] = useState(() => getAiModelConfig().model);
-  const [imageModel, setImageModel] = useState(() => getAiModelConfig().imageModel);
+  const [modelOptions, setModelOptions] = useState<TextModelOption[]>(GEMINI_TEXT_MODELS);
+  const [isDynamicModels, setIsDynamicModels] = useState(false);
+  const [loadingModels, setLoadingModels] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
+  const syncModels = useCallback(async (apiKey: string) => {
+    const key = apiKey.trim();
+    if (!key) {
+      setModelOptions(GEMINI_TEXT_MODELS);
+      setIsDynamicModels(false);
+      return;
+    }
+    setLoadingModels(true);
+    const { models, isDynamic } = await fetchAvailableGeminiModels(key);
+    setModelOptions(models);
+    setIsDynamicModels(isDynamic);
+    setModel((prev) => {
+      if (models.some((m) => m.value === prev)) return prev;
+      if (models.some((m) => m.value === DEFAULT_TEXT_MODEL)) return DEFAULT_TEXT_MODEL;
+      return models[0]?.value || DEFAULT_TEXT_MODEL;
+    });
+    setLoadingModels(false);
+  }, []);
+
+  useEffect(() => {
+    if (savedKey) {
+      void syncModels(savedKey);
+    }
+  }, [savedKey, syncModels]);
+
   const handleTest = async () => {
+    const keyToTest = draftKey.trim() || savedKey;
     setTesting(true);
     setTestResult(null);
-    const result = await testGeminiConnection(draftKey.trim() || savedKey, model);
+    const [result] = await Promise.all([
+      testGeminiConnection(keyToTest, model),
+      syncModels(keyToTest),
+    ]);
     setTestResult(result);
     setTesting(false);
   };
@@ -40,7 +73,7 @@ export function ApiKeyPrivacyCard() {
       setDraftKey('');
       setReveal(false);
     }
-    saveAiModelConfig({ model, imageModel });
+    saveAiModelConfig({ model });
     showToast(trimmed ? '🔒 已安全儲存您的專屬 AI 金鑰與模型' : '已更新 AI 模型偏好設定');
   };
 
@@ -48,6 +81,11 @@ export function ApiKeyPrivacyCard() {
     saveApiKey('');
     setSavedKey('');
     setDraftKey('');
+    setModelOptions(GEMINI_TEXT_MODELS);
+    setIsDynamicModels(false);
+    setModel((prev) =>
+      GEMINI_TEXT_MODELS.some((m) => m.value === prev) ? prev : DEFAULT_TEXT_MODEL
+    );
     showToast('已清除本機儲存的 AI 金鑰');
   };
 
@@ -59,7 +97,7 @@ export function ApiKeyPrivacyCard() {
             <KeyRound className="w-4 h-4" />
           </span>
           <div>
-            <h3 className="text-sm font-bold text-gray-800">AI 拍照辨識與生圖設定（隱私模式）</h3>
+            <h3 className="text-sm font-bold text-gray-800">AI 金鑰與模型設定（隱私模式）</h3>
             <p className="text-[11px] text-gray-400">
               金鑰僅存於手機本機，絕不寫入程式碼或備份檔
             </p>
@@ -113,28 +151,22 @@ export function ApiKeyPrivacyCard() {
         </div>
 
         <div>
-          <label className="text-[11px] font-semibold text-gray-500">辨識與食譜模型</label>
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-[11px] font-semibold text-gray-500">辨識與食譜模型</label>
+            <span className="text-[10px] text-gray-400">
+              {loadingModels
+                ? '讀取可用模型中…'
+                : isDynamicModels
+                  ? `已同步 ${modelOptions.length} 支可用模型`
+                  : '預設精選清單'}
+            </span>
+          </div>
           <select
             value={model}
             onChange={(e) => setModel(e.target.value)}
             className="mt-1 w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-700"
           >
-            {GEMINI_TEXT_MODELS.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label className="text-[11px] font-semibold text-gray-500">菜色按需生圖模型</label>
-          <select
-            value={imageModel}
-            onChange={(e) => setImageModel(e.target.value)}
-            className="mt-1 w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-700"
-          >
-            {GEMINI_IMAGE_MODELS.map((m) => (
+            {modelOptions.map((m) => (
               <option key={m.value} value={m.value}>
                 {m.label}
               </option>

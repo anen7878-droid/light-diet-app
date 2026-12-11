@@ -12,9 +12,6 @@ interface MeTabProps {
 export function MeTab({ onOpenProfileModal }: MeTabProps) {
   const profile = useAppStore((s) => s.profile);
   const dailyLogs = useAppStore((s) => s.dailyLogs);
-  const loadDemoData = useAppStore((s) => s.loadDemoData);
-  const resetAllData = useAppStore((s) => s.resetAllData);
-  const showToast = useAppStore((s) => s.showToast);
 
   let dietCount = 0;
   let workoutMins = 0;
@@ -154,33 +151,6 @@ export function MeTab({ onOpenProfileModal }: MeTabProps) {
 
       {/* JSON 資料備份與還原 */}
       <BackupRestoreCard />
-
-      {/* 快速示範與重置工具 */}
-      <section className="card-soft p-4 space-y-2.5">
-        <h3 className="text-xs font-bold text-gray-500 tracking-wider">快速體驗與重置</h3>
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              loadDemoData();
-              showToast('✨ 已載入三日示範紀錄，可切換日期與圖表查看！');
-            }}
-            className="py-2.5 px-3 rounded-2xl bg-cyan-50 text-cyan-700 text-xs font-semibold hover:bg-cyan-100 transition"
-          >
-            載入示範紀錄
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              resetAllData();
-              showToast('已清空並重置所有紀錄資料');
-            }}
-            className="py-2.5 px-3 rounded-2xl bg-gray-100 text-gray-600 text-xs font-semibold hover:bg-gray-200 transition"
-          >
-            清空全部紀錄
-          </button>
-        </div>
-      </section>
     </main>
   );
 }

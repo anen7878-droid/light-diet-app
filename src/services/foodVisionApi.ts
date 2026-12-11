@@ -3,19 +3,27 @@
 const API_KEY_STORAGE = 'light_diet_gemini_key_v1';
 const AI_CONFIG_STORAGE = 'light_diet_ai_config_v1';
 
-export const GEMINI_TEXT_MODELS = [
-  { value: 'gemini-2.5-flash', label: 'gemini-2.5-flash（預設推薦，穩定快速）' },
-  { value: 'gemini-3.5-flash-lite', label: 'gemini-3.5-flash-lite（輕量快速）' },
-  { value: 'gemini-3.5-flash', label: 'gemini-3.5-flash（標準均衡）' },
-  { value: 'gemini-3.5-pro', label: 'gemini-3.5-pro（高精度）' },
+export interface TextModelOption {
+  value: string;
+  label: string;
+}
+
+export const DEFAULT_TEXT_MODEL = 'gemini-3.5-flash-lite';
+
+export const GEMINI_TEXT_MODELS: TextModelOption[] = [
+  { value: 'gemini-3.5-flash-lite', label: 'gemini-3.5-flash-lite（預設推薦，輕量快速）' },
+  { value: 'gemini-3.6-flash', label: 'gemini-3.6-flash（標準均衡）' },
+  { value: 'gemini-3.8-flash', label: 'gemini-3.8-flash（進階快速）' },
+  { value: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen（旗艦高精度）' },
 ];
 
-export const GEMINI_IMAGE_MODELS = [
-  { value: 'cloudflare-flux', label: 'Cloudflare 免費內建 AI（免金鑰，推薦）' },
-  { value: 'gemini-3.1-flash-lite-image', label: 'gemini-3.1-flash-lite-image（需 Gemini 付費層級）' },
-  { value: 'gemini-3.1-flash-image', label: 'gemini-3.1-flash-image（需 Gemini 付費層級）' },
-  { value: 'gemini-nano-banana-3', label: 'gemini-nano-banana-3（需 Gemini 付費層級）' },
-];
+const DEPRECATED_TEXT_MODELS = new Set([
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
+  'gemini-3.5-flash',
+  'gemini-3.5-pro',
+]);
 
 export function getSavedApiKey(): string {
   try {
@@ -42,19 +50,16 @@ export function getAiModelConfig(): AiModelConfig {
   try {
     const raw = localStorage.getItem(AI_CONFIG_STORAGE);
     if (!raw) {
-      return { model: 'gemini-2.5-flash', imageModel: 'cloudflare-flux' };
+      return { model: DEFAULT_TEXT_MODEL };
     }
     const parsed = JSON.parse(raw) as Partial<AiModelConfig>;
-    const savedImgModel =
-      !parsed.imageModel || parsed.imageModel === 'free-pollinations'
-        ? 'cloudflare-flux'
-        : parsed.imageModel;
-    return {
-      model: parsed.model || 'gemini-2.5-flash',
-      imageModel: savedImgModel,
-    };
+    const savedModel = parsed.model?.trim();
+    if (!savedModel || DEPRECATED_TEXT_MODELS.has(savedModel)) {
+      return { model: DEFAULT_TEXT_MODEL };
+    }
+    return { model: savedModel };
   } catch {
-    return { model: 'gemini-2.5-flash', imageModel: 'cloudflare-flux' };
+    return { model: DEFAULT_TEXT_MODEL };
   }
 }
 
@@ -145,6 +150,34 @@ export function compressDataUrl(dataUrl: string, maxSide = 480, quality = 0.78):
 async function readApiError(res: Response, fallback: string): Promise<string> {
   const err = (await res.json().catch(() => ({}))) as { error?: string };
   return err.error || `${fallback}（${res.status}）`;
+}
+
+/**
+ * 向後端 /api/models 取得可用文字模型清單；未填金鑰或失敗時退回精選保底清單
+ */
+export async function fetchAvailableGeminiModels(
+  apiKey: string
+): Promise<{ models: TextModelOption[]; isDynamic: boolean }> {
+  const key = apiKey.trim();
+  if (!key) {
+    return { models: GEMINI_TEXT_MODELS, isDynamic: false };
+  }
+  try {
+    const res = await fetch('/api/models', {
+      method: 'GET',
+      headers: { 'X-Gemini-Api-Key': key },
+    });
+    if (!res.ok) {
+      return { models: GEMINI_TEXT_MODELS, isDynamic: false };
+    }
+    const data = (await res.json()) as { models?: TextModelOption[] };
+    if (!Array.isArray(data.models) || data.models.length === 0) {
+      return { models: GEMINI_TEXT_MODELS, isDynamic: false };
+    }
+    return { models: data.models, isDynamic: true };
+  } catch {
+    return { models: GEMINI_TEXT_MODELS, isDynamic: false };
+  }
 }
 
 /**
@@ -253,37 +286,18 @@ export async function generateAiRecipes(params: GenerateRecipesParams): Promise<
 }
 
 /**
- * 選中菜色後按需生成餐點照片（預設使用 Cloudflare 免費內建 AI，亦支援 Gemini Image API）
+ * 選中菜色後按需生成餐點照片（固定使用 Cloudflare 免費內建 AI，免金鑰）
  */
 export async function generateDishPhoto(dishTitle: string): Promise<string> {
-  const { imageModel } = getAiModelConfig();
-  const isCloudflareFree = imageModel === 'cloudflare-flux' || imageModel === 'free-pollinations';
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-
-  if (!isCloudflareFree) {
-    const userKey = getSavedApiKey();
-    if (!userKey) {
-      throw new Error('使用 Gemini 生圖模型需先填入 API 金鑰，或切回「Cloudflare 免費內建 AI」');
-    }
-    headers['X-Gemini-Api-Key'] = userKey;
-  }
-
   const res = await fetch('/api/generate-dish-image', {
     method: 'POST',
-    headers,
-    body: JSON.stringify({ dishTitle, imageModel: isCloudflareFree ? 'cloudflare-flux' : imageModel }),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dishTitle }),
   });
 
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(
-      isCloudflareFree
-        ? err.error || 'Cloudflare 免費生圖暫時無法回應，請稍後再試'
-        : 'Gemini 生圖失敗（免費方案額度可能為 0），建議至「我的」切回「Cloudflare 免費內建 AI」'
-    );
+    throw new Error(err.error || 'Cloudflare 免費生圖暫時無法回應，請稍後再試');
   }
 
   const data = (await res.json()) as { mimeType?: string; imageBase64?: string };

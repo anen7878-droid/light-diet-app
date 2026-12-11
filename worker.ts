@@ -37,9 +37,22 @@ function geminiErrorResponse(status: number): Response {
   );
 }
 
-const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+const DEFAULT_TEXT_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'];
+const EXCLUDED_MODEL_KEYWORDS = [
+  'tts',
+  'live',
+  'transcribe',
+  'embedding',
+  'image',
+  'nano-banana',
+  'omni',
+  'robotics',
+  'genie',
+  'aqa',
+];
 
-// 共用呼叫：503/429 等待後重試 1 次；仍 503/404 則依序改打備援模型
+// 共用呼叫：503/429 等待後重試 1 次；仍 503/429/404 則依序改打備援模型
 async function callGemini(apiKey: string, model: string, payload: unknown): Promise<Response> {
   const send = (m: string) =>
     fetch(
@@ -55,15 +68,63 @@ async function callGemini(apiKey: string, model: string, payload: unknown): Prom
     await new Promise((r) => setTimeout(r, 1500));
     res = await send(model);
   }
-  if (res.status === 503 || res.status === 404) {
+  if (res.status === 503 || res.status === 429 || res.status === 404) {
     for (const fb of FALLBACK_MODELS) {
       if (fb === model) continue;
       const r2 = await send(fb);
       if (r2.ok) return r2;
       res = r2;
+      if (r2.status === 401 || r2.status === 403) break;
     }
   }
   return res;
+}
+
+async function handleListModels(request: Request, env: Env): Promise<Response> {
+  const apiKey = getApiKey(request, env);
+  if (!apiKey) {
+    return Response.json({ error: '尚未提供 Gemini API 金鑰', status: 401 }, { status: 401 });
+  }
+  try {
+    const res = await fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=200',
+      {
+        method: 'GET',
+        headers: { 'x-goog-api-key': apiKey },
+      }
+    );
+    if (!res.ok) return geminiErrorResponse(res.status);
+
+    const data = (await res.json()) as {
+      models?: Array<{
+        name?: string;
+        displayName?: string;
+        supportedGenerationMethods?: string[];
+      }>;
+    };
+
+    const models = (data.models || [])
+      .filter((m) => {
+        const id = (m.name || '').replace(/^models\//, '').toLowerCase();
+        if (!id.startsWith('gemini-')) return false;
+        const methods = m.supportedGenerationMethods || [];
+        if (!methods.includes('generateContent')) return false;
+        return !EXCLUDED_MODEL_KEYWORDS.some((kw) => id.includes(kw));
+      })
+      .map((m) => {
+        const value = (m.name || '').replace(/^models\//, '');
+        const display = m.displayName?.trim();
+        const label =
+          display && display.toLowerCase() !== value.toLowerCase()
+            ? `${value}（${display}）`
+            : value;
+        return { value, label };
+      });
+
+    return Response.json({ models });
+  } catch {
+    return Response.json({ error: '無法取得可用模型清單', status: 502 }, { status: 502 });
+  }
 }
 
 async function handleTestGemini(request: Request, env: Env): Promise<Response> {
@@ -73,7 +134,7 @@ async function handleTestGemini(request: Request, env: Env): Promise<Response> {
   }
   try {
     const body = (await request.json().catch(() => ({}))) as { model?: string };
-    const model = body.model || 'gemini-2.5-flash';
+    const model = body.model || DEFAULT_TEXT_MODEL;
     const res = await callGemini(apiKey, model, {
       contents: [{ parts: [{ text: 'ping' }] }],
       generationConfig: { maxOutputTokens: 8 },
@@ -105,7 +166,7 @@ async function handleAnalyzeFood(request: Request, env: Env): Promise<Response> 
     }
 
     const mimeType = body.mimeType || 'image/jpeg';
-    const model = body.model || 'gemini-2.5-flash';
+    const model = body.model || DEFAULT_TEXT_MODEL;
     const prompt = [
       '請辨識這張照片中的食物，以繁體中文回覆估算的單份營養成分。',
       '請只回傳純 JSON，不要加任何 markdown 標記，格式如下：',
@@ -178,7 +239,7 @@ async function handleGenerateRecipes(request: Request, env: Env): Promise<Respon
         ? '晚餐'
         : '早午晚餐皆可';
     const excludeList = (body.excludeTitles || []).slice(0, 40).join('、');
-    const model = body.model || 'gemini-2.5-flash';
+    const model = body.model || DEFAULT_TEXT_MODEL;
 
     const prompt = [
       `請以台灣日常與外食友善的角度，設計 ${count} 道健康輕食食譜（繁體中文）。`,
@@ -258,79 +319,27 @@ async function translateDishToEnglishPrompt(dishTitle: string, ai: WorkersAiBind
 
 async function handleGenerateDishImage(request: Request, env: Env): Promise<Response> {
   try {
-    const body = (await request.json()) as { dishTitle?: string; imageModel?: string };
+    const body = (await request.json()) as { dishTitle?: string };
     if (!body.dishTitle) {
       return Response.json({ error: '缺少菜色名稱' }, { status: 400 });
     }
-
-    const imageModel = body.imageModel || 'cloudflare-flux';
-
-    // 預設使用 Cloudflare Workers AI 免費內建模型（免 API 金鑰）
-    if (imageModel === 'cloudflare-flux' || imageModel === 'free-pollinations') {
-      if (!env.AI) {
-        return Response.json({ error: '尚未啟用 Cloudflare 內建 AI 綁定' }, { status: 500 });
-      }
-      const prompt = await translateDishToEnglishPrompt(body.dishTitle, env.AI);
-      const aiRes = (await env.AI.run('@cf/black-forest-labs/flux-1-schnell', {
-        prompt,
-        steps: 4,
-      })) as { image?: string };
-
-      if (!aiRes?.image) {
-        return Response.json({ error: 'Cloudflare AI 未回傳圖片資料' }, { status: 502 });
-      }
-      return Response.json({
-        mimeType: 'image/jpeg',
-        imageBase64: aiRes.image,
-      });
+    if (!env.AI) {
+      return Response.json({ error: '尚未啟用 Cloudflare 內建 AI 綁定' }, { status: 500 });
     }
 
-    // 備選：使用使用者自帶的 Gemini 付費生圖模型
-    const apiKey = getApiKey(request, env);
-    if (!apiKey) {
-      return Response.json({ error: '尚未提供 Gemini API Key' }, { status: 401 });
+    const prompt = await translateDishToEnglishPrompt(body.dishTitle, env.AI);
+    const aiRes = (await env.AI.run('@cf/black-forest-labs/flux-1-schnell', {
+      prompt,
+      steps: 4,
+    })) as { image?: string };
+
+    if (!aiRes?.image) {
+      return Response.json({ error: 'Cloudflare AI 未回傳圖片資料' }, { status: 502 });
     }
-
-    const prompt = `Overhead appetizing clean food photography of "${body.dishTitle}", Taiwanese healthy light diet dish on a minimalist white ceramic plate, bright soft natural daylight, clean composition, no text, no watermark.`;
-
-    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(imageModel)}:generateContent`;
-    const res = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseModalities: ['IMAGE'] },
-      }),
+    return Response.json({
+      mimeType: 'image/jpeg',
+      imageBase64: aiRes.image,
     });
-
-    if (!res.ok) {
-      return Response.json({ error: '生圖服務失敗', status: res.status }, { status: 502 });
-    }
-
-    const data = (await res.json()) as {
-      candidates?: Array<{
-        content?: {
-          parts?: Array<{
-            inlineData?: { mimeType?: string; data?: string };
-            inline_data?: { mime_type?: string; data?: string };
-          }>;
-        };
-      }>;
-    };
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    for (const p of parts) {
-      const inline = p.inlineData || p.inline_data;
-      if (inline?.data) {
-        return Response.json({
-          mimeType: p.inlineData?.mimeType || p.inline_data?.mime_type || 'image/png',
-          imageBase64: inline.data,
-        });
-      }
-    }
-    return Response.json({ error: '未回傳圖片資料' }, { status: 502 });
   } catch (err) {
     return Response.json(
       { error: '生圖發生錯誤', detail: err instanceof Error ? err.message : '' },
@@ -342,6 +351,9 @@ async function handleGenerateDishImage(request: Request, env: Env): Promise<Resp
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (request.method === 'GET' && url.pathname === '/api/models') {
+      return handleListModels(request, env);
+    }
     if (request.method === 'POST') {
       if (url.pathname === '/api/analyze-food') {
         return handleAnalyzeFood(request, env);
