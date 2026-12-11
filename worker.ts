@@ -37,6 +37,35 @@ function geminiErrorResponse(status: number): Response {
   );
 }
 
+const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+
+// 共用呼叫：503/429 等待後重試 1 次；仍 503/404 則依序改打備援模型
+async function callGemini(apiKey: string, model: string, payload: unknown): Promise<Response> {
+  const send = (m: string) =>
+    fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify(payload),
+      }
+    );
+  let res = await send(model);
+  if (res.status === 503 || res.status === 429) {
+    await new Promise((r) => setTimeout(r, 1500));
+    res = await send(model);
+  }
+  if (res.status === 503 || res.status === 404) {
+    for (const fb of FALLBACK_MODELS) {
+      if (fb === model) continue;
+      const r2 = await send(fb);
+      if (r2.ok) return r2;
+      res = r2;
+    }
+  }
+  return res;
+}
+
 async function handleTestGemini(request: Request, env: Env): Promise<Response> {
   const apiKey = getApiKey(request, env);
   if (!apiKey) {
@@ -45,17 +74,10 @@ async function handleTestGemini(request: Request, env: Env): Promise<Response> {
   try {
     const body = (await request.json().catch(() => ({}))) as { model?: string };
     const model = body.model || 'gemini-2.5-flash';
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: 'ping' }] }],
-          generationConfig: { maxOutputTokens: 8 },
-        }),
-      }
-    );
+    const res = await callGemini(apiKey, model, {
+      contents: [{ parts: [{ text: 'ping' }] }],
+      generationConfig: { maxOutputTokens: 8 },
+    });
     if (!res.ok) return geminiErrorResponse(res.status);
     return Response.json({ ok: true, model });
   } catch {
@@ -90,26 +112,18 @@ async function handleAnalyzeFood(request: Request, env: Env): Promise<Response> 
       '{"name":"食物名稱","kcal":數字,"carbs":數字,"protein":數字,"fat":數字,"fiber":數字,"confidence":0到1小數,"notes":"簡短份量說明"}',
     ].join('\n');
 
-    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    const geminiRes = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              { text: prompt },
-              { inline_data: { mime_type: mimeType, data: body.imageBase64 } },
-            ],
-          },
-        ],
-        generationConfig: {
-          responseMimeType: 'application/json',
+    const geminiRes = await callGemini(apiKey, model, {
+      contents: [
+        {
+          parts: [
+            { text: prompt },
+            { inline_data: { mime_type: mimeType, data: body.imageBase64 } },
+          ],
         },
-      }),
+      ],
+      generationConfig: {
+        responseMimeType: 'application/json',
+      },
     });
 
     if (!geminiRes.ok) {
@@ -154,7 +168,7 @@ async function handleGenerateRecipes(request: Request, env: Env): Promise<Respon
       model?: string;
     };
 
-    const count = Math.min(4, Math.max(1, Number(body.count) || 3));
+    const count = Math.min(4, Math.max(1, Number(body.count) || 1));
     const mealText =
       body.meal === 'breakfast'
         ? '早餐'
@@ -178,17 +192,9 @@ async function handleGenerateRecipes(request: Request, env: Env): Promise<Respon
       .filter(Boolean)
       .join('\n');
 
-    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    const geminiRes = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: 'application/json' },
-      }),
+    const geminiRes = await callGemini(apiKey, model, {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: 'application/json' },
     });
 
     if (!geminiRes.ok) {

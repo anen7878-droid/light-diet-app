@@ -193,7 +193,7 @@ export function RecipesTab() {
         maxKcal: Number(aiMaxKcal) || 450,
         ingredients: aiIngredients.trim() || undefined,
         excludeTitles,
-        count: 3,
+        count: 1,
       });
       addCustomRecipes(generated);
       setFilter(aiMeal);
@@ -702,7 +702,7 @@ export function RecipesTab() {
           </div>
 
           <p className="text-[11px] text-gray-400">
-            將使用您在「我的」分頁設定的 Gemini 金鑰即時生成 3 道不重複的 5～8 字質感輕食。
+            將使用您在「我的」分頁設定的 Gemini 金鑰即時生成 1 道不重複的 5～8 字質感輕食。
           </p>
 
           <button
@@ -711,7 +711,7 @@ export function RecipesTab() {
             className="btn-cyan w-full py-3 rounded-full text-sm font-bold shadow-sm inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
           >
             {aiGenerating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-            {aiGenerating ? 'AI 正在設計食譜...' : '立即生成 3 道專屬食譜'}
+            {aiGenerating ? 'AI 正在設計食譜...' : '立即生成 1 道專屬食譜'}
           </button>
         </form>
       </ModalSheet>
