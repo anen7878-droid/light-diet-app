@@ -8,6 +8,7 @@ import {
   maskApiKey,
   saveAiModelConfig,
   saveApiKey,
+  testGeminiConnection,
 } from '../../services/foodVisionApi';
 import { useAppStore } from '../../store/useAppStore';
 
@@ -19,6 +20,16 @@ export function ApiKeyPrivacyCard() {
   const [reveal, setReveal] = useState(false);
   const [model, setModel] = useState(() => getAiModelConfig().model);
   const [imageModel, setImageModel] = useState(() => getAiModelConfig().imageModel);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const handleTest = async () => {
+    setTesting(true);
+    setTestResult(null);
+    const result = await testGeminiConnection(draftKey.trim() || savedKey, model);
+    setTestResult(result);
+    setTesting(false);
+  };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,11 +68,11 @@ export function ApiKeyPrivacyCard() {
         {savedKey ? (
           <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full shrink-0">
             <ShieldCheck className="w-3 h-3" />
-            已隱藏設定
+            已啟用
           </span>
         ) : (
           <span className="text-[10px] font-semibold text-gray-500 bg-gray-100 px-2 py-0.5 rounded-full shrink-0">
-            示範模式
+            未設定金鑰
           </span>
         )}
       </div>
@@ -131,12 +142,31 @@ export function ApiKeyPrivacyCard() {
           </select>
         </div>
 
-        <button
-          type="submit"
-          className="btn-cyan w-full py-2.5 rounded-full text-xs font-bold shadow-sm"
-        >
-          {savedKey ? '儲存金鑰與模型設定' : '安全儲存設定'}
-        </button>
+        <div className="flex gap-2">
+          <button
+            type="submit"
+            className="btn-cyan flex-1 min-h-[44px] py-2.5 rounded-full text-base font-bold shadow-sm"
+          >
+            {savedKey ? '儲存金鑰與模型設定' : '安全儲存設定'}
+          </button>
+          <button
+            type="button"
+            onClick={handleTest}
+            disabled={testing}
+            className="min-h-[44px] px-5 rounded-full text-base font-bold border border-cyan-400 text-cyan-600 bg-white disabled:opacity-60"
+          >
+            {testing ? '測試中…' : '測試 API'}
+          </button>
+        </div>
+
+        {testResult && (
+          <p
+            className={`text-sm font-semibold break-words ${testResult.ok ? 'text-emerald-600' : 'text-rose-500'}`}
+          >
+            {testResult.ok ? '✅ ' : '❌ '}
+            {testResult.message}
+          </p>
+        )}
       </form>
     </section>
   );

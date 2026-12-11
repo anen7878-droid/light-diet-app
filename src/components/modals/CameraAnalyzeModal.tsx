@@ -1,4 +1,4 @@
-import { Camera, KeyRound, Upload } from 'lucide-react';
+﻿import { Camera, KeyRound, Upload } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { SAMPLE_CAMERA_RESULTS } from '../../data/recipes';
 import {
@@ -73,8 +73,8 @@ export function CameraAnalyzeModal({ open, onClose }: CameraAnalyzeModalProps) {
       setEditedName(analyzed.name);
       setMealKey(analyzed.meal || 'lunch');
       setMultiplier(1);
-    } catch {
-      showToast('讀取照片失敗，請改選其他圖片或點選範例照片');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '讀取照片失敗，請改選其他圖片或點選範例照片');
     } finally {
       setScanning(false);
     }
@@ -130,7 +130,7 @@ export function CameraAnalyzeModal({ open, onClose }: CameraAnalyzeModalProps) {
       <div className="flex items-center justify-between bg-gray-50 rounded-2xl px-3.5 py-2 text-xs">
         <div className="flex items-center gap-1.5 text-gray-600">
           <KeyRound className="w-3.5 h-3.5 text-indigo-500" />
-          <span>{savedKey ? `已設定金鑰 (${maskApiKey(savedKey)})` : '未填金鑰（目前為示範模式）'}</span>
+          <span>{savedKey ? `已設定金鑰 (${maskApiKey(savedKey)})` : '未設定金鑰（請先填入才能辨識）'}</span>
         </div>
         <button
           type="button"
@@ -274,7 +274,7 @@ export function CameraAnalyzeModal({ open, onClose }: CameraAnalyzeModalProps) {
           <div className="flex items-start justify-between gap-2">
             <div className="flex-1 min-w-0">
               <span className="inline-block text-[10px] font-bold text-cyan-700 bg-cyan-100 px-2 py-0.5 rounded-full">
-                {result.isDemo ? '示範模式' : 'AI 辨識完成'} · 信心度{' '}
+                AI 辨識完成 · 信心度{' '}
                 {Math.round(result.confidence * 100)}%
               </span>
               <input

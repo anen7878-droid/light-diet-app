@@ -1,4 +1,4 @@
-import type { AiModelConfig, CameraAnalysisResult, PlanMealKey, Recipe } from '../types/diet';
+﻿import type { AiModelConfig, CameraAnalysisResult, PlanMealKey, Recipe } from '../types/diet';
 
 const API_KEY_STORAGE = 'light_diet_gemini_key_v1';
 const AI_CONFIG_STORAGE = 'light_diet_ai_config_v1';
@@ -142,19 +142,31 @@ export function compressDataUrl(dataUrl: string, maxSide = 480, quality = 0.78):
   });
 }
 
-function getDemoFallbackResult(reason?: string): CameraAnalysisResult {
-  return {
-    name: '自拍輕食餐點（示範估算）',
-    kcal: 420,
-    carbs: 38,
-    protein: 28,
-    fat: 16,
-    fiber: 6,
-    confidence: 0.88,
-    notes: reason || '目前為示範估算模式；填入個人 Gemini API 金鑰即可啟用真實辨識',
-    meal: 'lunch',
-    isDemo: true,
-  };
+async function readApiError(res: Response, fallback: string): Promise<string> {
+  const err = (await res.json().catch(() => ({}))) as { error?: string };
+  return err.error || `${fallback}（${res.status}）`;
+}
+
+/**
+ * 以目前填寫的金鑰與模型測試 Gemini 連線（不需先存檔）
+ */
+export async function testGeminiConnection(
+  apiKey: string,
+  model: string
+): Promise<{ ok: boolean; message: string }> {
+  const key = apiKey.trim();
+  if (!key) return { ok: false, message: '請先輸入或儲存 Gemini API 金鑰' };
+  try {
+    const res = await fetch('/api/test-gemini', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Gemini-Api-Key': key },
+      body: JSON.stringify({ model }),
+    });
+    if (!res.ok) return { ok: false, message: await readApiError(res, '測試失敗') };
+    return { ok: true, message: `連線成功（模型：${model}）` };
+  } catch {
+    return { ok: false, message: '網路連線失敗，請檢查網路後再試' };
+  }
 }
 
 /**
@@ -164,51 +176,39 @@ export async function analyzeFoodPhoto(
   imageBase64: string,
   mimeType = 'image/jpeg'
 ): Promise<CameraAnalysisResult> {
-  const userKey = getSavedApiKey();
+  const userKey = getSavedApiKey().trim();
+  if (!userKey) {
+    throw new Error('請先至「我的」填入 Gemini API 金鑰');
+  }
   const { model } = getAiModelConfig();
 
-  try {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (userKey) {
-      headers['X-Gemini-Api-Key'] = userKey;
-    }
+  const res = await fetch('/api/analyze-food', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Gemini-Api-Key': userKey },
+    body: JSON.stringify({ imageBase64, mimeType, model }),
+  });
 
-    const res = await fetch('/api/analyze-food', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ imageBase64, mimeType, model }),
-    });
-
-    if (!res.ok) {
-      return getDemoFallbackResult(
-        userKey ? 'AI 辨識服務暫時無法回應，已先提供示範估算（可手動微調數值）' : undefined
-      );
-    }
-
-    const data = (await res.json()) as Partial<CameraAnalysisResult>;
-    if (!data || !data.name) {
-      return getDemoFallbackResult();
-    }
-
-    return {
-      name: String(data.name),
-      kcal: Math.round(Number(data.kcal) || 0),
-      carbs: Number(data.carbs) || 0,
-      protein: Number(data.protein) || 0,
-      fat: Number(data.fat) || 0,
-      fiber: Number(data.fiber) || 0,
-      confidence: Number(data.confidence) || 0.85,
-      notes: data.notes ? String(data.notes) : '',
-      meal: 'lunch',
-      isDemo: false,
-    };
-  } catch {
-    return getDemoFallbackResult();
+  if (!res.ok) {
+    throw new Error(await readApiError(res, 'AI 辨識失敗'));
   }
-}
 
+  const data = (await res.json()) as Partial<CameraAnalysisResult>;
+  if (!data || !data.name) {
+    throw new Error('AI 未回傳有效辨識結果');
+  }
+
+  return {
+    name: String(data.name),
+    kcal: Math.round(Number(data.kcal) || 0),
+    carbs: Number(data.carbs) || 0,
+    protein: Number(data.protein) || 0,
+    fat: Number(data.fat) || 0,
+    fiber: Number(data.fiber) || 0,
+    confidence: Number(data.confidence) || 0.85,
+    notes: data.notes ? String(data.notes) : '',
+    meal: 'lunch',
+  };
+}
 export interface GenerateRecipesParams {
   meal: PlanMealKey | 'all';
   style: string;
@@ -222,9 +222,9 @@ export interface GenerateRecipesParams {
  * 呼叫後端 /api/generate-recipes 生成不重複的 5～8 字質感菜名輕食食譜
  */
 export async function generateAiRecipes(params: GenerateRecipesParams): Promise<Recipe[]> {
-  const userKey = getSavedApiKey();
+  const userKey = getSavedApiKey().trim();
   if (!userKey) {
-    throw new Error('請先於「我的」分頁設定您的 Gemini API 金鑰');
+    throw new Error('請先至「我的」填入 Gemini API 金鑰');
   }
   const { model } = getAiModelConfig();
 
@@ -238,8 +238,7 @@ export async function generateAiRecipes(params: GenerateRecipesParams): Promise<
   });
 
   if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error || 'AI 生成食譜失敗，請確認金鑰與模型設定');
+    throw new Error(await readApiError(res, 'AI 生成食譜失敗'));
   }
 
   const data = (await res.json()) as { recipes?: Recipe[] };

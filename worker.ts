@@ -1,4 +1,4 @@
-interface WorkersAiBinding {
+﻿interface WorkersAiBinding {
   run(model: string, inputs: Record<string, unknown>): Promise<unknown>;
 }
 
@@ -10,6 +10,57 @@ interface Env {
 
 function getApiKey(request: Request, env: Env): string {
   return request.headers.get('X-Gemini-Api-Key')?.trim() || env.GEMINI_API_KEY?.trim() || '';
+}
+
+function stripJsonFence(text: string): string {
+  return text
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+}
+
+function describeGeminiError(status: number): string {
+  if (status === 400) return '金鑰無效或請求格式錯誤（400）';
+  if (status === 401) return '金鑰驗證失敗（401）';
+  if (status === 403) return '金鑰權限不足或所在地區不支援（403）';
+  if (status === 404) return '所選模型不存在或無法使用（404）';
+  if (status === 429) return '額度已超限，請稍後再試（429）';
+  if (status >= 500) return `Gemini 服務暫時異常（${status}）`;
+  return `Gemini 回應錯誤（${status}）`;
+}
+
+function geminiErrorResponse(status: number): Response {
+  return Response.json(
+    { error: describeGeminiError(status), status },
+    { status: status >= 400 && status < 600 ? status : 502 }
+  );
+}
+
+async function handleTestGemini(request: Request, env: Env): Promise<Response> {
+  const apiKey = getApiKey(request, env);
+  if (!apiKey) {
+    return Response.json({ error: '尚未提供 Gemini API 金鑰', status: 401 }, { status: 401 });
+  }
+  try {
+    const body = (await request.json().catch(() => ({}))) as { model?: string };
+    const model = body.model || 'gemini-2.5-flash';
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: 'ping' }] }],
+          generationConfig: { maxOutputTokens: 8 },
+        }),
+      }
+    );
+    if (!res.ok) return geminiErrorResponse(res.status);
+    return Response.json({ ok: true, model });
+  } catch {
+    return Response.json({ error: '無法連線至 Gemini 服務', status: 502 }, { status: 502 });
+  }
 }
 
 async function handleAnalyzeFood(request: Request, env: Env): Promise<Response> {
@@ -62,15 +113,14 @@ async function handleAnalyzeFood(request: Request, env: Env): Promise<Response> 
     });
 
     if (!geminiRes.ok) {
-      const errText = await geminiRes.text();
-      return Response.json({ error: 'AI 辨識服務異常', detail: errText }, { status: 502 });
+      return geminiErrorResponse(geminiRes.status);
     }
 
     const data = (await geminiRes.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
     };
     const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    const parsed = JSON.parse(stripJsonFence(rawText)) as Record<string, unknown>;
 
     return Response.json({
       name: String(parsed.name || '輕食餐點'),
@@ -142,14 +192,14 @@ async function handleGenerateRecipes(request: Request, env: Env): Promise<Respon
     });
 
     if (!geminiRes.ok) {
-      return Response.json({ error: 'AI 食譜生成服務異常' }, { status: 502 });
+      return geminiErrorResponse(geminiRes.status);
     }
 
     const data = (await geminiRes.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
     };
     const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    const parsed = JSON.parse(rawText) as { recipes?: Array<Record<string, unknown>> };
+    const parsed = JSON.parse(stripJsonFence(rawText)) as { recipes?: Array<Record<string, unknown>> };
     const recipes = (parsed.recipes || []).map((r) => {
       const m = String(r.meal || 'lunch');
       const validMeal = m === 'breakfast' || m === 'lunch' || m === 'dinner' ? m : 'lunch';
@@ -289,6 +339,9 @@ export default {
     if (request.method === 'POST') {
       if (url.pathname === '/api/analyze-food') {
         return handleAnalyzeFood(request, env);
+      }
+      if (url.pathname === '/api/test-gemini') {
+        return handleTestGemini(request, env);
       }
       if (url.pathname === '/api/generate-recipes') {
         return handleGenerateRecipes(request, env);
