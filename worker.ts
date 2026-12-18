@@ -26,6 +26,7 @@ function describeGeminiError(status: number): string {
   if (status === 403) return '金鑰權限不足或所在地區不支援（403）';
   if (status === 404) return '所選模型不存在或無法使用（404）';
   if (status === 429) return '額度已超限，請稍後再試（429）';
+  if (status === 504) return 'Gemini 服務回應逾時，請稍後再試（504）';
   if (status >= 500) return `Gemini 服務暫時異常（${status}）`;
   return `Gemini 回應錯誤（${status}）`;
 }
@@ -38,7 +39,9 @@ function geminiErrorResponse(status: number): Response {
 }
 
 const DEFAULT_TEXT_MODEL = 'gemini-3.5-flash-lite';
-const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'];
+const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.5-flash'];
+const GEMINI_TIMEOUT_MS = 15000;
+const LIST_MODELS_TIMEOUT_MS = 10000;
 const EXCLUDED_MODEL_KEYWORDS = [
   'tts',
   'live',
@@ -52,30 +55,136 @@ const EXCLUDED_MODEL_KEYWORDS = [
   'aqa',
 ];
 
-// 共用呼叫：503/429 等待後重試 1 次；仍 503/429/404 則依序改打備援模型
-async function callGemini(apiKey: string, model: string, payload: unknown): Promise<Response> {
-  const send = (m: string) =>
+interface GeminiResponsePart {
+  text?: string;
+  thought?: boolean;
+}
+
+interface GeminiResponseData {
+  candidates?: Array<{
+    finishReason?: string;
+    content?: { parts?: GeminiResponsePart[] };
+  }>;
+  promptFeedback?: {
+    blockReason?: string;
+  };
+}
+
+function buildPayloadForModel(
+  payload: Record<string, unknown>,
+  model: string,
+  includeThinking: boolean
+): Record<string, unknown> {
+  const existingGenConfig =
+    payload.generationConfig && typeof payload.generationConfig === 'object'
+      ? (payload.generationConfig as Record<string, unknown>)
+      : {};
+
+  if (includeThinking) {
+    const thinkingLevel = model.toLowerCase().includes('lite') ? 'minimal' : 'low';
+    return {
+      ...payload,
+      generationConfig: {
+        ...existingGenConfig,
+        thinkingConfig: { thinkingLevel },
+      },
+    };
+  }
+
+  const { thinkingConfig: _removed, ...restGenConfig } = existingGenConfig;
+  if (Object.keys(restGenConfig).length > 0) {
+    return { ...payload, generationConfig: restGenConfig };
+  }
+  const { generationConfig: _unused, ...restPayload } = payload;
+  return restPayload;
+}
+
+function extractGeminiText(
+  data: GeminiResponseData
+): { ok: true; text: string } | { ok: false; error: string } {
+  const candidate = data?.candidates?.[0];
+  const parts = candidate?.content?.parts || [];
+  const text = parts
+    .filter(
+      (part) => part && part.thought !== true && typeof part.text === 'string' && part.text.length > 0
+    )
+    .map((part) => part.text as string)
+    .join('')
+    .trim();
+
+  if (text) {
+    return { ok: true, text };
+  }
+
+  const finishReason = candidate?.finishReason || 'UNKNOWN';
+  const blockReason = data?.promptFeedback?.blockReason || '';
+  console.error('[Gemini] 空回應', { finishReason, blockReason });
+  const reasonDetail = blockReason
+    ? `blockReason=${blockReason}`
+    : `finishReason=${finishReason}`;
+  return {
+    ok: false,
+    error: `AI 未回傳有效內容（${reasonDetail}），請稍後再試`,
+  };
+}
+
+// 共用呼叫：自動帶入 thinkingConfig、15 秒逾時、400 thinking 防呆重試；503/429/404 或逾時則依序改打備援模型
+async function callGemini(
+  apiKey: string,
+  model: string,
+  payload: Record<string, unknown>
+): Promise<Response> {
+  const send = (m: string, includeThinking: boolean) =>
     fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(buildPayloadForModel(payload, m, includeThinking)),
+        signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
       }
     );
-  let res = await send(model);
-  if (res.status === 503 || res.status === 429) {
+
+  const attemptModel = async (m: string): Promise<Response | null> => {
+    try {
+      let res = await send(m, true);
+      if (res.status === 400) {
+        const errText = await res.clone().text().catch(() => '');
+        if (/thinking/i.test(errText)) {
+          res = await send(m, false);
+        }
+      }
+      return res;
+    } catch (err) {
+      console.error('[Gemini] 請求逾時或網路異常', {
+        model: m,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
+  };
+
+  let res = await attemptModel(model);
+  if (res && (res.status === 503 || res.status === 429)) {
     await new Promise((r) => setTimeout(r, 1500));
-    res = await send(model);
+    res = await attemptModel(model);
   }
-  if (res.status === 503 || res.status === 429 || res.status === 404) {
+  if (!res || res.status === 503 || res.status === 429 || res.status === 404) {
     for (const fb of FALLBACK_MODELS) {
       if (fb === model) continue;
-      const r2 = await send(fb);
-      if (r2.ok) return r2;
-      res = r2;
-      if (r2.status === 401 || r2.status === 403) break;
+      const r2 = await attemptModel(fb);
+      if (r2?.ok) return r2;
+      if (r2) {
+        res = r2;
+        if (r2.status === 401 || r2.status === 403) break;
+      }
     }
+  }
+  if (!res) {
+    return Response.json(
+      { error: describeGeminiError(504), status: 504 },
+      { status: 504 }
+    );
   }
   return res;
 }
@@ -91,6 +200,7 @@ async function handleListModels(request: Request, env: Env): Promise<Response> {
       {
         method: 'GET',
         headers: { 'x-goog-api-key': apiKey },
+        signal: AbortSignal.timeout(LIST_MODELS_TIMEOUT_MS),
       }
     );
     if (!res.ok) return geminiErrorResponse(res.status);
@@ -191,11 +301,12 @@ async function handleAnalyzeFood(request: Request, env: Env): Promise<Response> 
       return geminiErrorResponse(geminiRes.status);
     }
 
-    const data = (await geminiRes.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    const parsed = JSON.parse(stripJsonFence(rawText)) as Record<string, unknown>;
+    const data = (await geminiRes.json()) as GeminiResponseData;
+    const extracted = extractGeminiText(data);
+    if (!extracted.ok) {
+      return Response.json({ error: extracted.error }, { status: 502 });
+    }
+    const parsed = JSON.parse(stripJsonFence(extracted.text)) as Record<string, unknown>;
 
     return Response.json({
       name: String(parsed.name || '輕食餐點'),
@@ -262,11 +373,14 @@ async function handleGenerateRecipes(request: Request, env: Env): Promise<Respon
       return geminiErrorResponse(geminiRes.status);
     }
 
-    const data = (await geminiRes.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    const data = (await geminiRes.json()) as GeminiResponseData;
+    const extracted = extractGeminiText(data);
+    if (!extracted.ok) {
+      return Response.json({ error: extracted.error }, { status: 502 });
+    }
+    const parsed = JSON.parse(stripJsonFence(extracted.text)) as {
+      recipes?: Array<Record<string, unknown>>;
     };
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    const parsed = JSON.parse(stripJsonFence(rawText)) as { recipes?: Array<Record<string, unknown>> };
     const recipes = (parsed.recipes || []).map((r) => {
       const m = String(r.meal || 'lunch');
       const validMeal = m === 'breakfast' || m === 'lunch' || m === 'dinner' ? m : 'lunch';

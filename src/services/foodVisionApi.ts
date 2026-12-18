@@ -11,18 +11,19 @@ export interface TextModelOption {
 export const DEFAULT_TEXT_MODEL = 'gemini-3.5-flash-lite';
 
 export const GEMINI_TEXT_MODELS: TextModelOption[] = [
-  { value: 'gemini-3.5-flash-lite', label: 'gemini-3.5-flash-lite（預設推薦，輕量快速）' },
-  { value: 'gemini-3.6-flash', label: 'gemini-3.6-flash（標準均衡）' },
-  { value: 'gemini-3.8-flash', label: 'gemini-3.8-flash（進階快速）' },
-  { value: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen（旗艦高精度）' },
+  { value: 'gemini-3.5-flash-lite', label: 'gemini-3.5-flash-lite（預設推薦，極速輕量）' },
+  { value: 'gemini-flash-lite-latest', label: 'gemini-flash-lite-latest（穩定備援，輕量快速）' },
+  { value: 'gemini-3.5-flash', label: 'gemini-3.5-flash（標準高精度）' },
 ];
 
 const DEPRECATED_TEXT_MODELS = new Set([
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
-  'gemini-3.5-flash',
   'gemini-3.5-pro',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
 ]);
 
 export function getSavedApiKey(): string {
@@ -147,9 +148,37 @@ export function compressDataUrl(dataUrl: string, maxSide = 480, quality = 0.78):
   });
 }
 
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error(timeoutMessage);
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function safeParseJson<T>(res: Response): Promise<T | null> {
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
 async function readApiError(res: Response, fallback: string): Promise<string> {
-  const err = (await res.json().catch(() => ({}))) as { error?: string };
-  return err.error || `${fallback}（${res.status}）`;
+  const err = await safeParseJson<{ error?: string }>(res);
+  return err?.error || `${fallback}（${res.status}）`;
 }
 
 /**
@@ -163,15 +192,20 @@ export async function fetchAvailableGeminiModels(
     return { models: GEMINI_TEXT_MODELS, isDynamic: false };
   }
   try {
-    const res = await fetch('/api/models', {
-      method: 'GET',
-      headers: { 'X-Gemini-Api-Key': key },
-    });
+    const res = await fetchWithTimeout(
+      '/api/models',
+      {
+        method: 'GET',
+        headers: { 'X-Gemini-Api-Key': key },
+      },
+      10000,
+      '讀取模型清單逾時，已切換為預設清單'
+    );
     if (!res.ok) {
       return { models: GEMINI_TEXT_MODELS, isDynamic: false };
     }
-    const data = (await res.json()) as { models?: TextModelOption[] };
-    if (!Array.isArray(data.models) || data.models.length === 0) {
+    const data = await safeParseJson<{ models?: TextModelOption[] }>(res);
+    if (!data || !Array.isArray(data.models) || data.models.length === 0) {
       return { models: GEMINI_TEXT_MODELS, isDynamic: false };
     }
     return { models: data.models, isDynamic: true };
@@ -190,15 +224,26 @@ export async function testGeminiConnection(
   const key = apiKey.trim();
   if (!key) return { ok: false, message: '請先輸入或儲存 Gemini API 金鑰' };
   try {
-    const res = await fetch('/api/test-gemini', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Gemini-Api-Key': key },
-      body: JSON.stringify({ model }),
-    });
+    const res = await fetchWithTimeout(
+      '/api/test-gemini',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Gemini-Api-Key': key },
+        body: JSON.stringify({ model }),
+      },
+      20000,
+      '測試連線逾時（超過 20 秒），請稍後再試'
+    );
     if (!res.ok) return { ok: false, message: await readApiError(res, '測試失敗') };
     return { ok: true, message: `連線成功（模型：${model}）` };
-  } catch {
-    return { ok: false, message: '網路連線失敗，請檢查網路後再試' };
+  } catch (err) {
+    return {
+      ok: false,
+      message:
+        err instanceof Error && err.message.includes('逾時')
+          ? err.message
+          : '網路連線失敗，請檢查網路後再試',
+    };
   }
 }
 
@@ -215,17 +260,22 @@ export async function analyzeFoodPhoto(
   }
   const { model } = getAiModelConfig();
 
-  const res = await fetch('/api/analyze-food', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Gemini-Api-Key': userKey },
-    body: JSON.stringify({ imageBase64, mimeType, model }),
-  });
+  const res = await fetchWithTimeout(
+    '/api/analyze-food',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Gemini-Api-Key': userKey },
+      body: JSON.stringify({ imageBase64, mimeType, model }),
+    },
+    45000,
+    'AI 食物辨識逾時（超過 45 秒），請稍後再試'
+  );
 
   if (!res.ok) {
     throw new Error(await readApiError(res, 'AI 辨識失敗'));
   }
 
-  const data = (await res.json()) as Partial<CameraAnalysisResult>;
+  const data = await safeParseJson<Partial<CameraAnalysisResult>>(res);
   if (!data || !data.name) {
     throw new Error('AI 未回傳有效辨識結果');
   }
@@ -261,21 +311,26 @@ export async function generateAiRecipes(params: GenerateRecipesParams): Promise<
   }
   const { model } = getAiModelConfig();
 
-  const res = await fetch('/api/generate-recipes', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Gemini-Api-Key': userKey,
+  const res = await fetchWithTimeout(
+    '/api/generate-recipes',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Gemini-Api-Key': userKey,
+      },
+      body: JSON.stringify({ ...params, model }),
     },
-    body: JSON.stringify({ ...params, model }),
-  });
+    45000,
+    'AI 食譜生成逾時（超過 45 秒），請稍後再試'
+  );
 
   if (!res.ok) {
     throw new Error(await readApiError(res, 'AI 生成食譜失敗'));
   }
 
-  const data = (await res.json()) as { recipes?: Recipe[] };
-  if (!Array.isArray(data.recipes) || data.recipes.length === 0) {
+  const data = await safeParseJson<{ recipes?: Recipe[] }>(res);
+  if (!data || !Array.isArray(data.recipes) || data.recipes.length === 0) {
     throw new Error('AI 未回傳有效食譜資料');
   }
   return data.recipes.map((r, idx) => ({
@@ -289,19 +344,23 @@ export async function generateAiRecipes(params: GenerateRecipesParams): Promise<
  * 選中菜色後按需生成餐點照片（固定使用 Cloudflare 免費內建 AI，免金鑰）
  */
 export async function generateDishPhoto(dishTitle: string): Promise<string> {
-  const res = await fetch('/api/generate-dish-image', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ dishTitle }),
-  });
+  const res = await fetchWithTimeout(
+    '/api/generate-dish-image',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dishTitle }),
+    },
+    45000,
+    '菜色生圖逾時（超過 45 秒），請稍後再試'
+  );
 
   if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error || 'Cloudflare 免費生圖暫時無法回應，請稍後再試');
+    throw new Error(await readApiError(res, 'Cloudflare 免費生圖暫時無法回應，請稍後再試'));
   }
 
-  const data = (await res.json()) as { mimeType?: string; imageBase64?: string };
-  if (!data.imageBase64) {
+  const data = await safeParseJson<{ mimeType?: string; imageBase64?: string }>(res);
+  if (!data?.imageBase64) {
     throw new Error('生圖服務未回傳圖片資料');
   }
   const rawDataUrl = `data:${data.mimeType || 'image/jpeg'};base64,${data.imageBase64}`;
